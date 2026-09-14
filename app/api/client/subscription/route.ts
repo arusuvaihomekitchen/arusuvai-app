@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
-import { countServiceDays, serviceDaysRemaining, getSubscriptionStatus } from '@/lib/dateUtils';
+import { countServiceDays, serviceDaysRemaining, addServiceDays } from '@/lib/dateUtils';
 import type { ApiResponse, Subscription } from '@/types';
 
 export async function GET() {
@@ -36,9 +36,32 @@ export async function GET() {
       count: parseInt(r.count, 10)
     }));
 
-    const status = getSubscriptionStatus(sub);
+    let maxEndDate = new Date(sub.end_date);
+    if (sub.subscribe_breakfast) {
+      const skips = skipCounts.find(s => s.meal_type === 'Breakfast')?.count || 0;
+      const end = addServiceDays(sub.end_date, skips);
+      if (end > maxEndDate) maxEndDate = end;
+    }
+    if (sub.subscribe_lunch) {
+      const skips = skipCounts.find(s => s.meal_type === 'Lunch')?.count || 0;
+      const end = addServiceDays(sub.end_date, skips);
+      if (end > maxEndDate) maxEndDate = end;
+    }
+    if (sub.subscribe_dinner) {
+      const skips = skipCounts.find(s => s.meal_type === 'Dinner')?.count || 0;
+      const end = addServiceDays(sub.end_date, skips);
+      if (end > maxEndDate) maxEndDate = end;
+    }
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const start = new Date(sub.start_date);
+    let status = 'active';
+    if (today < start) status = 'not_started';
+    else if (today > maxEndDate) status = 'expired';
+
     const totalServiceDays = countServiceDays(new Date(sub.start_date), new Date(sub.end_date));
-    const remainingServiceDays = serviceDaysRemaining(new Date(sub.end_date));
+    const remainingServiceDays = serviceDaysRemaining(maxEndDate);
 
     return NextResponse.json<ApiResponse>({
       success: true,

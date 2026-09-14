@@ -83,6 +83,7 @@ export interface DailyDelivery {
   location?: string;
   pincode?: string;
   gmap_link?: string;
+  diet_preference?: string;
   delivery_note_client?: string;
   delivery_person_id: string | null;
   delivery_person_name?: string;

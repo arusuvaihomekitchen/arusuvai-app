@@ -130,11 +130,17 @@ export default function AdminTodayPage() {
 
   const [listFilter, setListFilter] = useState<'all' | 'unassigned' | 'assigned' | 'delivered' | 'skipped' | 'pending_skips'>('all');
   const [filterPerson, setFilterPerson] = useState<string>('all');
+  const [dietFilter, setDietFilter] = useState<string>('all');
 
   const baseFiltered = deliveries.filter((d) => d.meal_type === mealTab);
+
+  const dietFiltered = dietFilter === 'all'
+    ? baseFiltered
+    : baseFiltered.filter(d => d.diet_preference === dietFilter);
+
   const filtered = filterPerson === 'all' 
-    ? baseFiltered 
-    : baseFiltered.filter(d => d.delivery_person_id === filterPerson);
+    ? dietFiltered 
+    : dietFiltered.filter(d => d.delivery_person_id === filterPerson);
 
   const toDeliver = filtered.filter((d) => ['pending', 'assigned'].includes(d.status));
   const completedRows = filtered.filter((d) => ['delivered', 'not_available', 'skipped'].includes(d.status));
@@ -251,11 +257,24 @@ export default function AdminTodayPage() {
             value={filterPerson}
             onChange={setFilterPerson}
             options={[
-              { id: 'all', name: `Total (${baseFiltered.length}) - Assigned (${baseFiltered.filter(d => ['assigned', 'delivered'].includes(d.status)).length})` },
+              { id: 'all', name: `Total (${dietFiltered.length}) - Assigned (${dietFiltered.filter(d => ['assigned', 'delivered'].includes(d.status)).length})` },
               ...deliveryPersons.map(dp => {
-                const count = baseFiltered.filter(d => d.delivery_person_id === dp.id && ['assigned', 'delivered'].includes(d.status)).length;
+                const count = dietFiltered.filter(d => d.delivery_person_id === dp.id && ['assigned', 'delivered'].includes(d.status)).length;
                 return { id: dp.id, name: `${dp.name} (${count})` };
               })
+            ]}
+          />
+        </div>
+
+        <div style={{ width: 160, flexShrink: 0, zIndex: 8 }}>
+          <CustomDropdown 
+            label="Diet"
+            value={dietFilter}
+            onChange={setDietFilter}
+            options={[
+              { id: 'all', name: 'All' },
+              { id: 'Veg', name: 'Veg 🟢' },
+              { id: 'Non-Veg', name: 'Non-Veg 🔴' }
             ]}
           />
         </div>
