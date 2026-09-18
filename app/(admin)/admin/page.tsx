@@ -136,7 +136,7 @@ export default function AdminTodayPage() {
 
   const dietFiltered = dietFilter === 'all'
     ? baseFiltered
-    : baseFiltered.filter(d => d.diet_preference === dietFilter);
+    : baseFiltered.filter(d => (d.diet_override || d.diet_preference || 'Veg') === dietFilter);
 
   const filtered = filterPerson === 'all' 
     ? dietFiltered 
@@ -403,6 +403,14 @@ export default function AdminTodayPage() {
             </div>
           )}
 
+          {deliveries.length > 0 && filtered.length === 0 && (
+            <div style={{ textAlign: 'center', padding: '60px 0', color: 'var(--color-text-light)' }}>
+              <div style={{ fontSize: 40, marginBottom: 12 }}>🔍</div>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>No deliveries match the selected filters.</div>
+              <div style={{ fontSize: 12, marginTop: 6 }}>Try changing the Diet or Delivery Person filter.</div>
+            </div>
+          )}
+
           {deliveries.length === 0 && (
             <div style={{ textAlign: 'center', padding: '60px 0', color: 'var(--color-text-light)' }}>
               <div style={{ fontSize: 40, marginBottom: 12 }}>📭</div>
@@ -438,7 +446,7 @@ export default function AdminTodayPage() {
                 <button
                   onClick={async (e) => {
                     e.stopPropagation();
-                    const currentDiet = d.diet_override || (d as any).diet_preference || 'Veg';
+                    const currentDiet = d.diet_override || d.diet_preference || 'Veg';
                     const newDiet = currentDiet === 'Veg' ? 'Non-Veg' : 'Veg';
                     await fetch(`/api/admin/deliveries/${d.id}/diet`, {
                       method: 'PATCH',
@@ -451,13 +459,13 @@ export default function AdminTodayPage() {
                   style={{
                     fontSize: 10, fontWeight: 800, padding: '4px 8px', borderRadius: 6, cursor: 'pointer',
                     border: '1px solid var(--color-border)',
-                    background: (d.diet_override || (d as any).diet_preference) === 'Non-Veg' ? '#FEF2F2' : '#F0FDF4',
-                    color: (d.diet_override || (d as any).diet_preference) === 'Non-Veg' ? '#991B1B' : '#166534',
+                    background: (d.diet_override || d.diet_preference) === 'Non-Veg' ? '#FEF2F2' : '#F0FDF4',
+                    color: (d.diet_override || d.diet_preference) === 'Non-Veg' ? '#991B1B' : '#166534',
                     display: 'flex', alignItems: 'center', gap: 4
                   }}
                   title="Click to toggle diet for this delivery"
                 >
-                  {(d.diet_override || (d as any).diet_preference) === 'Non-Veg' ? '🔴 Non-Veg' : '🟢 Veg'}
+                  {(d.diet_override || d.diet_preference) === 'Non-Veg' ? '🔴 Non-Veg' : '🟢 Veg'}
                   <span style={{ fontSize: 9, opacity: 0.6 }}>⇄ Switch</span>
                 </button>
               </div>
@@ -525,10 +533,10 @@ function DeliveryRow({
                 <span style={{
                   fontSize: 10, fontWeight: 800, padding: '2px 6px', borderRadius: 4,
                   border: '1px solid var(--color-border)',
-                  background: (d.diet_override || (d as any).diet_preference) === 'Non-Veg' ? '#FEF2F2' : '#F0FDF4',
-                  color: (d.diet_override || (d as any).diet_preference) === 'Non-Veg' ? '#991B1B' : '#166534'
+                  background: (d.diet_override || d.diet_preference) === 'Non-Veg' ? '#FEF2F2' : '#F0FDF4',
+                  color: (d.diet_override || d.diet_preference) === 'Non-Veg' ? '#991B1B' : '#166534'
                 }}>
-                  {(d.diet_override || (d as any).diet_preference) === 'Non-Veg' ? '🔴 Non-Veg' : '🟢 Veg'}
+                  {(d.diet_override || d.diet_preference) === 'Non-Veg' ? '🔴 Non-Veg' : '🟢 Veg'}
                 </span>
               </span>
               <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>📞 {d.phone_number}</span>
@@ -601,7 +609,7 @@ function CompletedRow({ delivery: d, onRestore }: { delivery: DailyDelivery; onR
       <div>
         <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
           {d.client_name}
-          <span style={{ fontSize: 9 }}>{(d as any).diet_preference === 'Non-Veg' ? '🔴' : '🟢'}</span>
+          <span style={{ fontSize: 9 }}>{(d.diet_override || d.diet_preference) === 'Non-Veg' ? '🔴' : '🟢'}</span>
         </span>
         <span style={{ fontSize: 11, color: 'var(--color-text-muted)', marginLeft: 8 }}>📍 {d.location || ''} {d.pincode ? `(${d.pincode})` : ''}</span>
         {d.gmap_link && (
