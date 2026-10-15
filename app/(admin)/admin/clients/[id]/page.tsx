@@ -49,6 +49,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   // Packages list
   const [packages, setPackages] = useState<{ id: string; name: string; days: number; price: number; meal_type: string; diet_type: string }[]>([]);
   const [selectedRenewPkgId, setSelectedRenewPkgId] = useState<string>('custom');
+  const [renewMealFilter, setRenewMealFilter] = useState<'All' | 'Lunch' | 'Dinner' | 'Both' | 'Custom'>('All');
 
   // Form states
   const [renewForm, setRenewForm] = useState({
@@ -59,6 +60,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   const [editForm, setEditForm] = useState({
     name: '', phone_number: '', location: '', pincode: '', gmap_link: '', password: '', delivery_note: '',
     is_active: true,
+    subscription_id: '',
     sub_amount: '', start_date: '', end_date: '',
     subscribe_breakfast: false, subscribe_lunch: true, subscribe_dinner: true,
     diet_preference: 'Veg',
@@ -95,78 +97,113 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
 
   const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
-  function getAdjustedEndDates(sub: any) {
-    const dates: Record<string, Date> = {};
-    if (!sub || !sub.end_date) return dates;
-    const baseEnd = new Date(sub.end_date);
-    const skips = data?.skipCounts || [];
-    
-    if (sub.subscribe_breakfast) {
-      const bSkips = parseInt(skips.find((s: any) => s.meal_type === 'Breakfast')?.count || '0', 10);
-      dates['Breakfast'] = addServiceDays(baseEnd, bSkips);
-    }
-    if (sub.subscribe_lunch !== false) {
-      const lSkips = parseInt(skips.find((s: any) => s.meal_type === 'Lunch')?.count || '0', 10);
-      dates['Lunch'] = addServiceDays(baseEnd, lSkips);
-    }
-    if (sub.subscribe_dinner !== false) {
-      const dSkips = parseInt(skips.find((s: any) => s.meal_type === 'Dinner')?.count || '0', 10);
-      dates['Dinner'] = addServiceDays(baseEnd, dSkips);
-    }
-    return dates;
-  }
-
-  function getSubStatus(c: any, sub: any) {
-    if (!sub || !sub.end_date) return 'expired';
-    if (!sub.start_date) return 'expired';
-    const today = new Date(todayStr);
-    today.setHours(0,0,0,0);
-    const start = new Date(sub.start_date);
-    start.setHours(0,0,0,0);
-    if (today < start) return 'not_started';
-    
-    const adjustedDates = getAdjustedEndDates(sub);
-    const hasActiveMeal = Object.values(adjustedDates).some(d => {
-      d.setHours(0,0,0,0);
-      return today <= d;
-    });
-    
-    return hasActiveMeal ? 'active' : 'expired';
-  }
-
-  function remainingDaysPerMeal(sub: any) {
-    if (!sub || !sub.end_date) return {};
+  function getMealRemainingDays(sub: any, meal: string) {
+    if (!sub || !sub.end_date) return null;
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const start = sub.start_date ? new Date(sub.start_date) : today;
+    start.setHours(0, 0, 0, 0);
     const fromDate = start > today ? start : today;
-    
-    const adjustedDates = getAdjustedEndDates(sub);
-    const rem: Record<string, number> = {};
-    for (const [meal, end] of Object.entries(adjustedDates)) {
-      if (end < today) rem[meal] = 0;
-      else rem[meal] = countServiceDays(fromDate, end);
-    }
-    return rem;
+    const skips = parseInt(data?.skipCounts?.find((s: any) => s.meal_type === meal)?.count || '0', 10);
+    const adjEnd = addServiceDays(new Date(sub.end_date), skips);
+    adjEnd.setHours(0, 0, 0, 0);
+    if (adjEnd < today) return 0;
+    return countServiceDays(fromDate, adjEnd);
+  }
+
+  function getMealStatus(sub: any, meal: string) {
+    if (!sub || !sub.end_date || !sub.start_date) return 'none';
+    const today = new Date(todayStr);
+    today.setHours(0, 0, 0, 0);
+    const start = new Date(sub.start_date);
+    start.setHours(0, 0, 0, 0);
+    if (today < start) return 'not_started';
+    const skips = parseInt(data?.skipCounts?.find((s: any) => s.meal_type === meal)?.count || '0', 10);
+    const adjEnd = addServiceDays(new Date(sub.end_date), skips);
+    adjEnd.setHours(0, 0, 0, 0);
+    return today <= adjEnd ? 'active' : 'expired';
   }
 
   // Action Triggers
-  function triggerRenew() {
+  function triggerRenew(preselectedMeal?: 'Lunch' | 'Dinner' | 'Breakfast') {
     if (!data?.client) return;
-    setRenewForm({ amount: '', start_date: todayStr, end_date: '', subscribe_breakfast: false, subscribe_lunch: true, subscribe_dinner: false });
-    setSelectedRenewPkgId('custom');
+    setError('');
+
+    let matchingPkg: any = null;
+    if (preselectedMeal === 'Lunch') {
+      setRenewMealFilter('Lunch');
+      matchingPkg = packages.find(p => p.meal_type === 'Lunch' || (p.meal_type?.includes('Lunch') && !p.meal_type?.includes('+')));
+    } else if (preselectedMeal === 'Dinner') {
+      setRenewMealFilter('Dinner');
+      matchingPkg = packages.find(p => p.meal_type === 'Dinner' || (p.meal_type?.includes('Dinner') && !p.meal_type?.includes('+')));
+    } else {
+      setRenewMealFilter('All');
+    }
+
+    if (matchingPkg) {
+      setSelectedRenewPkgId(matchingPkg.id);
+      const b = matchingPkg.meal_type?.includes('Breakfast') ?? false;
+      const l = matchingPkg.meal_type?.includes('Lunch') ?? false;
+      const d = matchingPkg.meal_type?.includes('Dinner') ?? false;
+      setRenewForm({
+        amount: String(matchingPkg.price),
+        start_date: todayStr,
+        end_date: calculateEndDate(todayStr, matchingPkg.days || 26),
+        subscribe_breakfast: b,
+        subscribe_lunch: l,
+        subscribe_dinner: d,
+      });
+    } else if (preselectedMeal === 'Dinner') {
+      setSelectedRenewPkgId('custom');
+      setRenewForm({
+        amount: '',
+        start_date: todayStr,
+        end_date: calculateEndDate(todayStr, 26),
+        subscribe_breakfast: false,
+        subscribe_lunch: false,
+        subscribe_dinner: true,
+      });
+    } else if (preselectedMeal === 'Lunch') {
+      setSelectedRenewPkgId('custom');
+      setRenewForm({
+        amount: '',
+        start_date: todayStr,
+        end_date: calculateEndDate(todayStr, 26),
+        subscribe_breakfast: false,
+        subscribe_lunch: true,
+        subscribe_dinner: false,
+      });
+    } else {
+      const firstPkg = packages[0];
+      if (firstPkg) {
+        handleSelectRenewPackage(firstPkg);
+      } else {
+        setSelectedRenewPkgId('custom');
+        setRenewForm({
+          amount: '',
+          start_date: todayStr,
+          end_date: calculateEndDate(todayStr, 26),
+          subscribe_breakfast: false,
+          subscribe_lunch: true,
+          subscribe_dinner: false,
+        });
+      }
+    }
     setShowRenewModal(true);
   }
 
   function triggerSkip() {
     if (!data?.client) return;
-    const sub = data.subscription;
+    const hasLunch = data?.lunch_sub && getMealStatus(data.lunch_sub, 'Lunch') === 'active';
+    const hasDinner = data?.dinner_sub && getMealStatus(data.dinner_sub, 'Dinner') === 'active';
+    const hasBfast = data?.breakfast_sub && getMealStatus(data.breakfast_sub, 'Breakfast') === 'active';
+
     setSkipForm({
       start_date: todayStr,
       end_date: todayStr,
-      subscribe_breakfast: sub?.subscribe_breakfast === true,
-      subscribe_lunch: sub?.subscribe_lunch !== false,
-      subscribe_dinner: sub?.subscribe_dinner !== false,
+      subscribe_breakfast: !!hasBfast,
+      subscribe_lunch: hasLunch !== false && (hasLunch || !hasDinner),
+      subscribe_dinner: !!hasDinner,
     });
     setShowSkipModal(true);
   }
@@ -174,7 +211,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   function triggerEdit() {
     if (!data?.client) return;
     const c = data.client;
-    const s = data.subscription;
+    const s = data.lunch_sub || data.subscription || data.dinner_sub;
     setEditForm({
       name: c.name,
       phone_number: c.phone_number || '',
@@ -184,6 +221,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       password: '',
       delivery_note: c.delivery_note || '',
       is_active: c.is_active !== false,
+      subscription_id: s?.id || '',
       sub_amount: s?.amount !== undefined ? String(s.amount) : '',
       start_date: s?.start_date ? s.start_date.slice(0, 10) : '',
       end_date: s?.end_date ? s.end_date.slice(0, 10) : '',
@@ -195,11 +233,26 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
     setShowEditModal(true);
   }
 
+  function handleSelectSubToEdit(subId: string) {
+    const s = (data?.subscriptions || []).find((sub: any) => sub.id === subId);
+    if (!s) return;
+    setEditForm((f) => ({
+      ...f,
+      subscription_id: s.id,
+      sub_amount: s.amount !== undefined ? String(s.amount) : '',
+      start_date: s.start_date ? s.start_date.slice(0, 10) : '',
+      end_date: s.end_date ? s.end_date.slice(0, 10) : '',
+      subscribe_breakfast: s.subscribe_breakfast === true,
+      subscribe_lunch: s.subscribe_lunch !== false,
+      subscribe_dinner: s.subscribe_dinner !== false,
+    }));
+  }
+
   // Handle Package Selection inside Renew
   function handleSelectRenewPackage(pkg: { id: string; name: string; days: number; price: number | string; meal_type?: string }) {
     setSelectedRenewPkgId(pkg.id);
     if (pkg.id === 'custom') {
-      setRenewForm((f) => ({ ...f, amount: '', subscribe_breakfast: false, subscribe_lunch: true, subscribe_dinner: false }));
+      setRenewForm((f) => ({ ...f, amount: '' }));
     } else {
       const b = pkg.meal_type?.includes('Breakfast') ?? false;
       const l = pkg.meal_type?.includes('Lunch') ?? false;
@@ -207,7 +260,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       setRenewForm((f) => {
         const next = { ...f, amount: String(pkg.price), subscribe_breakfast: b, subscribe_lunch: l, subscribe_dinner: d };
         if (f.start_date) {
-          next.end_date = calculateEndDate(f.start_date, pkg.days);
+          next.end_date = calculateEndDate(f.start_date, pkg.days || 26);
         }
         return next;
       });
@@ -220,7 +273,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       if (selectedRenewPkgId !== 'custom') {
         const pkg = packages.find((p) => p.id === selectedRenewPkgId);
         if (pkg) {
-          next.end_date = calculateEndDate(val, pkg.days);
+          next.end_date = calculateEndDate(val, pkg.days || 26);
         }
       }
       return next;
@@ -343,15 +396,37 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   }
 
   const client = data.client;
-  const sub = data.subscription;
-  const status = getSubStatus(client, sub);
-  const rem = remainingDaysPerMeal(sub);
+  const lunchSub = data.lunch_sub;
+  const dinnerSub = data.dinner_sub;
+  const bfastSub = data.breakfast_sub;
 
-  const mealsList = sub ? [
-    sub.subscribe_breakfast === true ? 'Breakfast 🍳' : null,
-    sub.subscribe_lunch !== false ? 'Lunch 🍱' : null,
-    sub.subscribe_dinner !== false ? 'Dinner 🌙' : null,
-  ].filter(Boolean).join(' + ') : 'None';
+  const lunchStatus = getMealStatus(lunchSub, 'Lunch');
+  const dinnerStatus = getMealStatus(dinnerSub, 'Dinner');
+  const bfastStatus = getMealStatus(bfastSub, 'Breakfast');
+
+  const lunchDays = getMealRemainingDays(lunchSub, 'Lunch');
+  const dinnerDays = getMealRemainingDays(dinnerSub, 'Dinner');
+  const bfastDays = getMealRemainingDays(bfastSub, 'Breakfast');
+
+  const lunchSkips = parseInt(data.skipCounts?.find((s: any) => s.meal_type === 'Lunch')?.count || '0', 10);
+  const dinnerSkips = parseInt(data.skipCounts?.find((s: any) => s.meal_type === 'Dinner')?.count || '0', 10);
+  const bfastSkips = parseInt(data.skipCounts?.find((s: any) => s.meal_type === 'Breakfast')?.count || '0', 10);
+
+  const activeSubs = (data.subscriptions || []).filter((s: any) => s.status === 'active');
+  const uniqueActiveMap = new Map();
+  activeSubs.forEach((s: any) => uniqueActiveMap.set(s.id, s));
+  const totalActiveAmount = Array.from(uniqueActiveMap.values()).reduce((sum: number, s: any) => sum + Number(s.amount || 0), 0);
+
+  const isAnyActive = lunchStatus === 'active' || dinnerStatus === 'active' || bfastStatus === 'active';
+  const isAnyNotStarted = lunchStatus === 'not_started' || dinnerStatus === 'not_started' || bfastStatus === 'not_started';
+  const overallStatus = isAnyActive ? 'active' : isAnyNotStarted ? 'not_started' : (lunchSub || dinnerSub || bfastSub || data.subscription) ? 'expired' : 'none';
+
+  const filteredPackages = packages.filter((pkg) => {
+    if (renewMealFilter === 'Lunch') return pkg.meal_type === 'Lunch' || (pkg.meal_type?.includes('Lunch') && !pkg.meal_type?.includes('Dinner'));
+    if (renewMealFilter === 'Dinner') return pkg.meal_type === 'Dinner' || (pkg.meal_type?.includes('Dinner') && !pkg.meal_type?.includes('Lunch'));
+    if (renewMealFilter === 'Both') return pkg.meal_type?.includes('Lunch') && pkg.meal_type?.includes('Dinner');
+    return true;
+  });
 
   return (
     <div style={{ animation: 'fadeIn 0.3s ease', display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -382,15 +457,15 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
             >
               📥 Export Logs (Excel)
             </a>
-            <Badge variant={status === 'active' ? 'active' : status === 'not_started' ? 'not_started' : 'expired'}>
-              {status === 'active' ? 'Active' : status === 'not_started' ? 'Not Started' : 'Expired'}
+            <Badge variant={overallStatus === 'active' ? 'active' : overallStatus === 'not_started' ? 'not_started' : 'expired'}>
+              {overallStatus === 'active' ? 'Active' : overallStatus === 'not_started' ? 'Not Started' : overallStatus === 'expired' ? 'Expired' : 'No Sub'}
             </Badge>
           </div>
         </div>
       </div>
 
       {/* Profile & Subscription Overview */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
         {/* Profile Card */}
         <div style={cardStyle}>
           <h3 style={cardTitleStyle}>👤 Client Details</h3>
@@ -428,39 +503,180 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
 
         {/* Subscription Info */}
         <div style={cardStyle}>
-          <h3 style={cardTitleStyle}>📅 Subscription Status</h3>
-          {sub ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 }}>
-              <div style={infoRowStyle}>
-                <span style={labelStyle}>Billing Cycle Amount</span>
-                <span style={{ ...valueStyle, fontWeight: 800, color: 'var(--color-primary)' }}>
-                  ₹{Number(sub.amount).toLocaleString('en-IN')}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+            <h3 style={{ ...cardTitleStyle, margin: 0, border: 'none', padding: 0 }}>📅 Subscriptions Status</h3>
+            {totalActiveAmount > 0 && (
+              <span style={{ fontSize: 12, fontWeight: 800, color: 'var(--color-primary)', background: 'var(--color-primary-light)', padding: '4px 10px', borderRadius: 8 }}>
+                Total: ₹{totalActiveAmount.toLocaleString('en-IN')}
+              </span>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {/* Lunch Subscription Card */}
+            <div style={{
+              background: lunchSub && lunchStatus === 'active' ? '#F0FDF4' : '#F8FAFC',
+              border: `1.5px solid ${lunchSub && lunchStatus === 'active' ? '#BBF7D0' : '#E2E8F0'}`,
+              borderRadius: 14, padding: '12px 14px',
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <span style={{ fontWeight: 800, fontSize: 13, color: '#166534', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  🍱 Lunch Package
                 </span>
+                <div>
+                  {lunchSub ? (
+                    <Badge variant={lunchStatus === 'active' ? 'active' : lunchStatus === 'not_started' ? 'not_started' : 'expired'}>
+                      {lunchStatus === 'active' ? 'Active' : lunchStatus === 'not_started' ? 'Not Started' : 'Expired'}
+                    </Badge>
+                  ) : (
+                    <span style={{ fontSize: 11, color: 'var(--color-text-muted)', fontWeight: 600 }}>Not Subscribed</span>
+                  )}
+                </div>
               </div>
-              <div style={infoRowStyle}>
-                <span style={labelStyle}>Subscribed Meals</span>
-                <span style={valueStyle}>{mealsList}</span>
-              </div>
-              <div style={infoRowStyle}>
-                <span style={labelStyle}>Period</span>
-                <span style={valueStyle}>
-                  {new Date(sub.start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} to {new Date(sub.end_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
-                </span>
-              </div>
-              <div style={infoRowStyle}>
-                <span style={labelStyle}>Service Days Remaining</span>
-                <span style={{ ...valueStyle, fontWeight: 800 }}>
-                  {Object.entries(rem).map(([meal, days]) => (
-                    <div key={meal}>{meal}: {days} days</div>
-                  ))}
-                </span>
-              </div>
+              
+              {lunchSub ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--color-text-muted)' }}>
+                    <span>Plan Details:</span>
+                    <span style={{ fontWeight: 700, color: 'var(--color-text)' }}>
+                      ₹{Number(lunchSub.amount).toLocaleString('en-IN')} • {lunchSub.type || 'Monthly'}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--color-text-muted)' }}>
+                    <span>Validity Period:</span>
+                    <span>
+                      {new Date(lunchSub.start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – {new Date(lunchSub.end_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, paddingTop: 4, borderTop: '1px dashed #CBD5E1' }}>
+                    <span style={{ fontWeight: 700, color: '#166534' }}>Days Remaining:</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontWeight: 900, fontSize: 14, color: lunchDays === 0 ? 'var(--color-error)' : '#166534' }}>
+                        {lunchDays !== null ? `${lunchDays} days left` : '—'}
+                      </span>
+                      {lunchSkips > 0 && (
+                        <span style={{ fontSize: 10, color: '#047857', background: '#D1FAE5', padding: '2px 6px', borderRadius: 6, fontWeight: 700 }}>
+                          +{lunchSkips} skips
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => triggerRenew('Lunch')}
+                        style={{ background: 'white', border: '1px solid #86EFAC', color: '#15803D', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        🔄 Renew
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
+                  <span style={{ fontSize: 12, color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+                    No active lunch subscription
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => triggerRenew('Lunch')}
+                    style={{ background: '#DCFCE7', border: '1px solid #86EFAC', color: '#15803D', borderRadius: 8, padding: '4px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                  >
+                    + Add Lunch Package
+                  </button>
+                </div>
+              )}
             </div>
-          ) : (
-            <div style={{ color: 'var(--color-text-muted)', fontSize: 13, fontStyle: 'italic', textAlign: 'center', padding: '12px 0' }}>
-              No subscriptions registered.
+
+            {/* Dinner Subscription Card */}
+            <div style={{
+              background: dinnerSub && dinnerStatus === 'active' ? '#FAF5FF' : '#F8FAFC',
+              border: `1.5px solid ${dinnerSub && dinnerStatus === 'active' ? '#E9D5FF' : '#E2E8F0'}`,
+              borderRadius: 14, padding: '12px 14px',
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <span style={{ fontWeight: 800, fontSize: 13, color: '#7E22CE', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  🌙 Dinner Package
+                </span>
+                <div>
+                  {dinnerSub ? (
+                    <Badge variant={dinnerStatus === 'active' ? 'active' : dinnerStatus === 'not_started' ? 'not_started' : 'expired'}>
+                      {dinnerStatus === 'active' ? 'Active' : dinnerStatus === 'not_started' ? 'Not Started' : 'Expired'}
+                    </Badge>
+                  ) : (
+                    <span style={{ fontSize: 11, color: 'var(--color-text-muted)', fontWeight: 600 }}>Not Subscribed</span>
+                  )}
+                </div>
+              </div>
+
+              {dinnerSub ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--color-text-muted)' }}>
+                    <span>Plan Details:</span>
+                    <span style={{ fontWeight: 700, color: 'var(--color-text)' }}>
+                      ₹{Number(dinnerSub.amount).toLocaleString('en-IN')} • {dinnerSub.type || 'Monthly'}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--color-text-muted)' }}>
+                    <span>Validity Period:</span>
+                    <span>
+                      {new Date(dinnerSub.start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – {new Date(dinnerSub.end_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, paddingTop: 4, borderTop: '1px dashed #CBD5E1' }}>
+                    <span style={{ fontWeight: 700, color: '#7E22CE' }}>Days Remaining:</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontWeight: 900, fontSize: 14, color: dinnerDays === 0 ? 'var(--color-error)' : '#7E22CE' }}>
+                        {dinnerDays !== null ? `${dinnerDays} days left` : '—'}
+                      </span>
+                      {dinnerSkips > 0 && (
+                        <span style={{ fontSize: 10, color: '#6B21A8', background: '#F3E8FF', padding: '2px 6px', borderRadius: 6, fontWeight: 700 }}>
+                          +{dinnerSkips} skips
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => triggerRenew('Dinner')}
+                        style={{ background: 'white', border: '1px solid #D8B4FE', color: '#7E22CE', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        🔄 Renew
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
+                  <span style={{ fontSize: 12, color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+                    No active dinner subscription
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => triggerRenew('Dinner')}
+                    style={{ background: '#F3E8FF', border: '1px solid #D8B4FE', color: '#7E22CE', borderRadius: 8, padding: '4px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                  >
+                    + Add Dinner Package
+                  </button>
+                </div>
+              )}
             </div>
-          )}
+
+            {/* Breakfast if subscribed */}
+            {bfastSub && (
+              <div style={{
+                background: bfastStatus === 'active' ? '#FFFBEB' : '#F8FAFC',
+                border: `1.5px solid ${bfastStatus === 'active' ? '#FDE68A' : '#E2E8F0'}`,
+                borderRadius: 14, padding: '12px 14px',
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <span style={{ fontWeight: 800, fontSize: 13, color: '#B45309' }}>🍳 Breakfast Package</span>
+                  <Badge variant={bfastStatus === 'active' ? 'active' : bfastStatus === 'not_started' ? 'not_started' : 'expired'}>
+                    {bfastStatus === 'active' ? 'Active' : bfastStatus === 'not_started' ? 'Not Started' : 'Expired'}
+                  </Badge>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--color-text-muted)' }}>
+                  <span>Period: {new Date(bfastSub.start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – {new Date(bfastSub.end_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span>
+                  <span style={{ fontWeight: 900, color: '#B45309' }}>{bfastDays !== null ? `${bfastDays} days left` : '—'}</span>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -473,9 +689,9 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
           {/* Renew Card */}
           <div style={actionCardStyle}>
             <div style={{ fontSize: 24 }}>🔁</div>
-            <h4 style={actionCardTitle}>Renew Subscription</h4>
-            <p style={actionCardDesc}>Renew or create a subscription plan cycle for the client.</p>
-            <Button size="sm" onClick={triggerRenew} style={{ width: '100%' }}>Renew Sub</Button>
+            <h4 style={actionCardTitle}>Add / Renew Package</h4>
+            <p style={actionCardDesc}>Add a new lunch or dinner package, or renew an existing plan cycle.</p>
+            <Button size="sm" onClick={() => triggerRenew()} style={{ width: '100%' }}>+ Add / Renew Package</Button>
           </div>
 
           {/* Skip Card */}
@@ -562,17 +778,71 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       </div>
 
       {/* Renew Modal */}
-      <Modal open={showRenewModal} onClose={() => { setShowRenewModal(false); setError(''); }} maxWidth={480}>
-        <h3 style={{ fontSize: 17, fontWeight: 800, color: 'var(--color-text)', marginBottom: 4 }}>Renew Subscription</h3>
+      <Modal open={showRenewModal} onClose={() => { setShowRenewModal(false); setError(''); }} maxWidth={520}>
+        <h3 style={{ fontSize: 17, fontWeight: 800, color: 'var(--color-text)', marginBottom: 4 }}>
+          Add or Renew Subscription
+        </h3>
         <p style={{ fontSize: 13, color: 'var(--color-text-muted)', marginBottom: 16 }}>For {client.name}</p>
         {error && <div style={errorStyle}>{error}</div>}
-        {/* Package Selector */}
+
+        {/* Co-existing package advisory notice */}
+        {renewForm.subscribe_dinner && !renewForm.subscribe_lunch && lunchSub && lunchStatus === 'active' && (
+          <div style={{ background: '#FAF5FF', border: '1.5px solid #E9D5FF', borderRadius: 10, padding: '10px 12px', fontSize: 12, color: '#7E22CE', marginBottom: 12 }}>
+            💡 <strong>Co-existing Package:</strong> Client currently has an active <strong>Lunch Package</strong> ({lunchDays} days left). Adding this Dinner package will run simultaneously alongside Lunch.
+          </div>
+        )}
+        {renewForm.subscribe_lunch && !renewForm.subscribe_dinner && dinnerSub && dinnerStatus === 'active' && (
+          <div style={{ background: '#F0FDF4', border: '1.5px solid #BBF7D0', borderRadius: 10, padding: '10px 12px', fontSize: 12, color: '#166534', marginBottom: 12 }}>
+            💡 <strong>Co-existing Package:</strong> Client currently has an active <strong>Dinner Package</strong> ({dinnerDays} days left). Adding this Lunch package will run simultaneously alongside Dinner.
+          </div>
+        )}
+
+        {/* Meal Category Filter Tabs */}
         <div style={{ marginBottom: 12 }}>
-          <label style={fieldLabel}>Select Predefined Package</label>
+          <label style={fieldLabel}>Meal Category</label>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+            {[
+              { id: 'All', label: 'All Packages' },
+              { id: 'Lunch', label: '🍱 Lunch Only' },
+              { id: 'Dinner', label: '🌙 Dinner Only' },
+              { id: 'Both', label: '🍱+🌙 Both' },
+              { id: 'Custom', label: '⚙️ Custom Plan' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setRenewMealFilter(tab.id as any);
+                  if (tab.id === 'Custom') {
+                    handleSelectRenewPackage({ id: 'custom', name: 'Custom Plan', days: 26, price: '' });
+                  } else {
+                    const match = packages.find((p) => {
+                      if (tab.id === 'Lunch') return p.meal_type === 'Lunch' || (p.meal_type?.includes('Lunch') && !p.meal_type?.includes('Dinner'));
+                      if (tab.id === 'Dinner') return p.meal_type === 'Dinner' || (p.meal_type?.includes('Dinner') && !p.meal_type?.includes('Lunch'));
+                      if (tab.id === 'Both') return p.meal_type?.includes('Lunch') && p.meal_type?.includes('Dinner');
+                      return true;
+                    });
+                    if (match) handleSelectRenewPackage(match);
+                  }
+                }}
+                style={{
+                  padding: '5px 10px',
+                  background: renewMealFilter === tab.id ? 'var(--color-primary)' : '#F1F5F9',
+                  color: renewMealFilter === tab.id ? 'white' : 'var(--color-text)',
+                  border: 'none', borderRadius: 8, fontSize: 11, fontWeight: 700, cursor: 'pointer',
+                  fontFamily: 'Outfit, sans-serif',
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Package Selector */}
           <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 6 }}>
             <button
               type="button"
-              onClick={() => handleSelectRenewPackage({ id: 'custom', name: 'Custom Plan', days: 0, price: '' })}
+              onClick={() => handleSelectRenewPackage({ id: 'custom', name: 'Custom Plan', days: 26, price: '' })}
               style={{
                 padding: '8px 12px', background: selectedRenewPkgId === 'custom' ? 'var(--color-primary)' : 'white',
                 color: selectedRenewPkgId === 'custom' ? 'white' : 'var(--color-text-muted)',
@@ -583,8 +853,9 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
             >
               ⚙️ Custom Plan
             </button>
-            {packages.map((pkg) => {
+            {filteredPackages.map((pkg) => {
               const isSel = selectedRenewPkgId === pkg.id;
+              const mealIcon = pkg.meal_type?.includes('Lunch') && pkg.meal_type?.includes('Dinner') ? '🍱🌙' : pkg.meal_type?.includes('Dinner') ? '🌙' : '🍱';
               return (
                 <button
                   key={pkg.id}
@@ -598,7 +869,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                     fontFamily: 'Outfit, sans-serif',
                   }}
                 >
-                  {pkg.name} ({pkg.days}d • ₹{pkg.price})
+                  {mealIcon} {pkg.name} ({pkg.days}d • ₹{pkg.price})
                 </button>
               );
             })}
@@ -654,7 +925,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                 checked={renewForm.subscribe_lunch}
                 onChange={(e) => setRenewForm((f) => ({ ...f, subscribe_lunch: e.target.checked }))}
               />
-              Lunch 🍛
+              Lunch 🍱
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--color-text)', cursor: 'pointer' }}>
               <input
@@ -673,7 +944,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         )}
         <div style={{ display: 'flex', gap: 8 }}>
           <Button variant="ghost" fullWidth onClick={() => setShowRenewModal(false)}>Cancel</Button>
-          <Button loading={saving} fullWidth onClick={handleRenew}>Renew</Button>
+          <Button loading={saving} fullWidth onClick={handleRenew}>Confirm & Save Package</Button>
         </div>
       </Modal>
 
@@ -736,6 +1007,26 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         {/* Subscription section */}
         <div style={{ background: 'var(--color-primary-light)', borderRadius: 14, padding: 14, marginTop: 14, marginBottom: 14 }}>
           <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-primary)', textTransform: 'uppercase', marginBottom: 10 }}>Subscription Details</div>
+
+          {data?.subscriptions && data.subscriptions.length > 1 && (
+            <div style={{ marginBottom: 12 }}>
+              <label style={fieldLabel}>Select Subscription Plan to Edit</label>
+              <select
+                value={editForm.subscription_id}
+                onChange={(e) => handleSelectSubToEdit(e.target.value)}
+                style={{ ...inputSm, background: 'white' }}
+              >
+                {data.subscriptions.map((s: any) => {
+                  const label = s.subscribe_lunch && s.subscribe_dinner ? '🍱+🌙 Lunch & Dinner' : s.subscribe_lunch ? '🍱 Lunch' : s.subscribe_dinner ? '🌙 Dinner' : '🍳 Breakfast';
+                  return (
+                    <option key={s.id} value={s.id}>
+                      {label} — ₹{s.amount} ({s.start_date?.slice(0, 10)} to {s.end_date?.slice(0, 10)}) [{s.status}]
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 10 }}>
             {[
               { label: 'Amount (₹)', key: 'sub_amount', type: 'number', placeholder: 'e.g. 2500' },

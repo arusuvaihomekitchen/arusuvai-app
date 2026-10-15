@@ -55,6 +55,9 @@ CREATE TABLE subscriptions (
     status           VARCHAR(20)  NOT NULL DEFAULT 'active'
                        CHECK (status IN ('active', 'expired', 'cancelled')),
     notes            TEXT,
+    subscribe_breakfast BOOLEAN      NOT NULL DEFAULT false,
+    subscribe_lunch     BOOLEAN      NOT NULL DEFAULT true,
+    subscribe_dinner    BOOLEAN      NOT NULL DEFAULT false,
     created_at       TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     created_by       VARCHAR(50)  REFERENCES users(id) ON DELETE SET NULL,
     CONSTRAINT valid_date_range CHECK (end_date >= start_date)

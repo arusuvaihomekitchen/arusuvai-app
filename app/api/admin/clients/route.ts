@@ -10,41 +10,79 @@ export async function GET() {
     const result = await pool.query(
       `SELECT
          u.*,
-         s.id as sub_id,
-         s.amount as sub_amount,
-         s.start_date,
-         s.end_date,
-         s.status as sub_status,
-         s.type as sub_type,
-         s.subscribe_lunch,
-         s.subscribe_dinner,
-         s.subscribe_breakfast,
+         COALESCE(sl.id, sd.id, sb.id, s_latest.id) as sub_id,
+         CASE
+           WHEN sl.id IS NOT NULL AND sd.id IS NOT NULL AND sl.id = sd.id THEN sl.amount
+           WHEN sl.id IS NOT NULL OR sd.id IS NOT NULL OR sb.id IS NOT NULL THEN (COALESCE(sl.amount, 0) + COALESCE(sd.amount, 0) + COALESCE(sb.amount, 0))
+           ELSE s_latest.amount
+         END as sub_amount,
+         COALESCE(sl.start_date, sd.start_date, sb.start_date, s_latest.start_date) as start_date,
+         GREATEST(sl.end_date, sd.end_date, sb.end_date, s_latest.end_date) as end_date,
+         CASE 
+           WHEN sl.status = 'active' OR sd.status = 'active' OR sb.status = 'active' OR s_latest.status = 'active' THEN 'active'
+           ELSE COALESCE(s_latest.status, 'expired')
+         END as sub_status,
+         COALESCE(s_latest.type, 'Monthly') as sub_type,
+         (sl.id IS NOT NULL OR s_latest.subscribe_lunch = true) as subscribe_lunch,
+         (sd.id IS NOT NULL OR s_latest.subscribe_dinner = true) as subscribe_dinner,
+         (sb.id IS NOT NULL OR s_latest.subscribe_breakfast = true) as subscribe_breakfast,
+         sl.start_date as lunch_start,
+         sl.end_date as lunch_end,
+         sl.status as lunch_status,
+         sd.start_date as dinner_start,
+         sd.end_date as dinner_end,
+         sd.status as dinner_status,
+         sb.start_date as bfast_start,
+         sb.end_date as bfast_end,
+         sb.status as bfast_status,
          p.payment_id,
          p.status as payment_status,
-         skips.breakfast_skips,
-         skips.lunch_skips,
-         skips.dinner_skips
+         COALESCE(b_skips.count, 0) as breakfast_skips,
+         COALESCE(l_skips.count, 0) as lunch_skips,
+         COALESCE(d_skips.count, 0) as dinner_skips
        FROM users u
+       LEFT JOIN LATERAL (
+         SELECT * FROM subscriptions
+         WHERE client_id = u.id AND subscribe_lunch = true
+         ORDER BY (status = 'active') DESC, created_at DESC LIMIT 1
+       ) sl ON true
+       LEFT JOIN LATERAL (
+         SELECT * FROM subscriptions
+         WHERE client_id = u.id AND subscribe_dinner = true
+         ORDER BY (status = 'active') DESC, created_at DESC LIMIT 1
+       ) sd ON true
+       LEFT JOIN LATERAL (
+         SELECT * FROM subscriptions
+         WHERE client_id = u.id AND subscribe_breakfast = true
+         ORDER BY (status = 'active') DESC, created_at DESC LIMIT 1
+       ) sb ON true
        LEFT JOIN LATERAL (
          SELECT * FROM subscriptions
          WHERE client_id = u.id
          ORDER BY created_at DESC LIMIT 1
-       ) s ON true
+       ) s_latest ON true
        LEFT JOIN LATERAL (
          SELECT id as payment_id, status FROM payments
          WHERE client_id = u.id 
-           AND year = EXTRACT(YEAR FROM s.start_date)
-           AND month = EXTRACT(MONTH FROM s.start_date)
+           AND year = EXTRACT(YEAR FROM COALESCE(sl.start_date, sd.start_date, s_latest.start_date))
+           AND month = EXTRACT(MONTH FROM COALESCE(sl.start_date, sd.start_date, s_latest.start_date))
          LIMIT 1
        ) p ON true
        LEFT JOIN LATERAL (
-         SELECT
-           COUNT(CASE WHEN meal_type = 'Breakfast' THEN 1 END) as breakfast_skips,
-           COUNT(CASE WHEN meal_type = 'Lunch' THEN 1 END) as lunch_skips,
-           COUNT(CASE WHEN meal_type = 'Dinner' THEN 1 END) as dinner_skips
-         FROM skip_requests sr
-         WHERE sr.client_id = u.id AND sr.status = 'approved' AND sr.date >= s.start_date
-       ) skips ON true
+         SELECT COUNT(*) as count FROM skip_requests sr
+         WHERE sr.client_id = u.id AND sr.meal_type = 'Lunch' AND sr.status = 'approved' 
+           AND sr.date >= COALESCE(sl.start_date, s_latest.start_date)
+       ) l_skips ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) as count FROM skip_requests sr
+         WHERE sr.client_id = u.id AND sr.meal_type = 'Dinner' AND sr.status = 'approved' 
+           AND sr.date >= COALESCE(sd.start_date, s_latest.start_date)
+       ) d_skips ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) as count FROM skip_requests sr
+         WHERE sr.client_id = u.id AND sr.meal_type = 'Breakfast' AND sr.status = 'approved' 
+           AND sr.date >= COALESCE(sb.start_date, s_latest.start_date)
+       ) b_skips ON true
        WHERE u.role = 'client'
        ORDER BY u.name`
     );
@@ -61,7 +99,7 @@ export async function POST(req: NextRequest) {
     const session = await getSession();
     if (!session) return NextResponse.json<ApiResponse>({ success: false, error: 'Unauthorized' }, { status: 401 });
 
-    const { name, phone_number, location, pincode, gmap_link, password, delivery_note, subscription, diet_preference } = await req.json();
+    const { name, phone_number, location, pincode, gmap_link, password, delivery_note, subscription, subscriptions, diet_preference } = await req.json();
 
     if (!name || !phone_number || !password || !pincode) {
       return NextResponse.json<ApiResponse>({ success: false, error: 'Name, phone number, password, and pincode are required' }, { status: 400 });
@@ -80,22 +118,41 @@ export async function POST(req: NextRequest) {
         [userId, name, phone_number, location ?? '', pincode ?? null, gmap_link ?? null, phone_number, passwordHash, delivery_note ?? '', session.id, diet_preference ?? 'Veg']
       );
 
-      if (subscription) {
+      // Support either an array of subscriptions or a single subscription
+      const subsToInsert: any[] = [];
+      if (Array.isArray(subscriptions) && subscriptions.length > 0) {
+        subsToInsert.push(...subscriptions);
+      } else if (subscription && subscription.amount && subscription.start_date && subscription.end_date) {
+        subsToInsert.push(subscription);
+      }
+
+      for (const sub of subsToInsert) {
         const subId = `sub_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
         await db.query(
           `INSERT INTO subscriptions (id, client_id, type, amount, start_date, end_date, status, subscribe_lunch, subscribe_dinner, subscribe_breakfast, created_by)
-           VALUES ($1, $2, 'Monthly', $3, $4, $5, 'active', $6, $7, $8, $9)`,
-          [subId, userId, subscription.amount, subscription.start_date, subscription.end_date, subscription.subscribe_lunch !== false, subscription.subscribe_dinner !== false, subscription.subscribe_breakfast === true, session.id]
+           VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10)`,
+          [
+            subId,
+            userId,
+            sub.type || 'Monthly',
+            sub.amount,
+            sub.start_date,
+            sub.end_date,
+            sub.subscribe_lunch !== false,
+            sub.subscribe_dinner !== false,
+            sub.subscribe_breakfast === true,
+            session.id
+          ]
         );
 
         // Create payment record for this month
-        const now = new Date();
-        const payId = `${userId}-${now.getFullYear()}-${now.getMonth() + 1}`;
+        const startDate = new Date(sub.start_date);
+        const payId = `${userId}-${startDate.getFullYear()}-${startDate.getMonth() + 1}`;
         await db.query(
           `INSERT INTO payments (id, client_id, subscription_id, month, year, amount, status)
            VALUES ($1, $2, $3, $4, $5, $6, 'unpaid')
-           ON CONFLICT DO NOTHING`,
-          [payId, userId, subId, now.getMonth() + 1, now.getFullYear(), subscription.amount]
+           ON CONFLICT (client_id, year, month) DO UPDATE SET amount = payments.amount + EXCLUDED.amount`,
+          [payId, userId, subId, startDate.getMonth() + 1, startDate.getFullYear(), sub.amount]
         );
       }
 

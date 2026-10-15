@@ -65,7 +65,9 @@ export default function AdminSpecialsPage() {
     if (availableUntil) {
       const now = new Date();
       const istTimeStr = now.toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour12: false });
-      let [h, m] = istTimeStr.split(':');
+      const parts = istTimeStr.split(':');
+      let h = parts[0];
+      const m = parts[1];
       if (h === '24') h = '00';
       const currentHM = `${h.padStart(2, '0')}:${m.padStart(2, '0')}`;
       

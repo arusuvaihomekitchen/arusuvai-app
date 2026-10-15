@@ -12,8 +12,7 @@ export async function GET() {
     const result = await pool.query(
       `SELECT * FROM subscriptions
        WHERE client_id = $1
-       ORDER BY created_at DESC
-       LIMIT 1`,
+       ORDER BY (status = 'active') DESC, created_at DESC`,
       [session.id]
     );
 
@@ -21,7 +20,32 @@ export async function GET() {
       return NextResponse.json<ApiResponse>({ success: true, data: null });
     }
 
-    const sub = result.rows[0] as Subscription;
+    const allSubs = result.rows as Subscription[];
+    const activeSubs = allSubs.filter(s => s.status === 'active');
+    const primarySub = activeSubs[0] || allSubs[0];
+
+    const hasLunch = activeSubs.length > 0 ? activeSubs.some(s => s.subscribe_lunch) : primarySub.subscribe_lunch;
+    const hasDinner = activeSubs.length > 0 ? activeSubs.some(s => s.subscribe_dinner) : primarySub.subscribe_dinner;
+    const hasBfast = activeSubs.length > 0 ? activeSubs.some(s => s.subscribe_breakfast) : primarySub.subscribe_breakfast;
+
+    const earliestStart = activeSubs.reduce((min, s) => s.start_date < min ? s.start_date : min, primarySub.start_date);
+    const latestEnd = activeSubs.reduce((max, s) => s.end_date > max ? s.end_date : max, primarySub.end_date);
+
+    // Sum amount (handling if same sub row)
+    const uniqueSubIds = new Set(activeSubs.map(s => s.id));
+    const totalAmount = uniqueSubIds.size > 0
+      ? activeSubs.filter((s, idx, arr) => arr.findIndex(x => x.id === s.id) === idx).reduce((sum, s) => sum + Number(s.amount), 0)
+      : Number(primarySub.amount);
+
+    const sub: Subscription = {
+      ...primarySub,
+      amount: totalAmount,
+      start_date: earliestStart,
+      end_date: latestEnd,
+      subscribe_lunch: hasLunch,
+      subscribe_dinner: hasDinner,
+      subscribe_breakfast: hasBfast,
+    };
 
     const skipsResult = await pool.query(
       `SELECT meal_type, COUNT(*) as count 
@@ -71,6 +95,10 @@ export async function GET() {
         total_service_days: totalServiceDays,
         remaining_service_days: remainingServiceDays,
         skipCounts,
+        subscriptions: allSubs,
+        lunch_sub: activeSubs.find(s => s.subscribe_lunch) || null,
+        dinner_sub: activeSubs.find(s => s.subscribe_dinner) || null,
+        breakfast_sub: activeSubs.find(s => s.subscribe_breakfast) || null,
       },
     });
   } catch (err) {

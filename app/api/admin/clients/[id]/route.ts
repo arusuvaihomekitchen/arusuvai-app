@@ -29,25 +29,39 @@ export async function GET(
 
     const user = userRes.rows[0];
 
-    // Fetch latest subscription
-    const subRes = await pool.query(
-      `SELECT * FROM subscriptions WHERE client_id = $1 ORDER BY created_at DESC LIMIT 1`,
+    // Fetch all subscriptions
+    const subsRes = await pool.query(
+      `SELECT * FROM subscriptions WHERE client_id = $1 ORDER BY created_at DESC`,
       [id]
     );
+    const allSubs = subsRes.rows;
 
-    const subscription = subRes.rows[0] || null;
+    const lunchSub = allSubs.find(s => s.subscribe_lunch && s.status === 'active') || allSubs.find(s => s.subscribe_lunch) || null;
+    const dinnerSub = allSubs.find(s => s.subscribe_dinner && s.status === 'active') || allSubs.find(s => s.subscribe_dinner) || null;
+    const bfastSub = allSubs.find(s => s.subscribe_breakfast && s.status === 'active') || allSubs.find(s => s.subscribe_breakfast) || null;
 
-    let skipCounts = [];
-    if (subscription) {
+    const latestActiveSub = allSubs.find(s => s.status === 'active');
+    const subscription = latestActiveSub || allSubs[0] || null;
+
+    // Compute skip counts per meal
+    const skipsByMeal: Record<string, number> = { Breakfast: 0, Lunch: 0, Dinner: 0 };
+    if (allSubs.length > 0) {
       const countsRes = await pool.query(
-        `SELECT meal_type, COUNT(*) as count
+        `SELECT meal_type, date, COUNT(*) as count
          FROM skip_requests
-         WHERE client_id = $1 AND status = 'approved' AND date >= $2
-         GROUP BY meal_type`,
-        [id, subscription.start_date]
+         WHERE client_id = $1 AND status = 'approved'
+         GROUP BY meal_type, date`,
+        [id]
       );
-      skipCounts = countsRes.rows;
+      for (const r of countsRes.rows) {
+        const meal = r.meal_type;
+        const start = meal === 'Lunch' ? lunchSub?.start_date : meal === 'Dinner' ? dinnerSub?.start_date : bfastSub?.start_date;
+        if (start && r.date >= start) {
+          skipsByMeal[meal] = (skipsByMeal[meal] || 0) + parseInt(r.count, 10);
+        }
+      }
     }
+    const skipCounts = Object.entries(skipsByMeal).map(([meal_type, count]) => ({ meal_type, count }));
 
     // Fetch skip requests
     const skipsRes = await pool.query(
@@ -71,6 +85,10 @@ export async function GET(
       data: {
         client: user,
         subscription,
+        subscriptions: allSubs,
+        lunch_sub: lunchSub,
+        dinner_sub: dinnerSub,
+        breakfast_sub: bfastSub,
         skips: skipsRes.rows,
         skipCounts,
         deliveries: deliveriesRes.rows,
@@ -158,15 +176,19 @@ export async function PATCH(
       }
 
       // Update subscription if details are provided
-      if (sub_amount !== undefined || start_date !== undefined || end_date !== undefined || subscribe_lunch !== undefined || subscribe_dinner !== undefined) {
-        // Find latest subscription for the client
-        const subRes = await db.query(
-          `SELECT id FROM subscriptions WHERE client_id = $1 ORDER BY created_at DESC LIMIT 1`,
-          [id]
-        );
+      if (sub_amount !== undefined || start_date !== undefined || end_date !== undefined || subscribe_lunch !== undefined || subscribe_dinner !== undefined || body.subscription_id) {
+        let subId = body.subscription_id;
+        if (!subId) {
+          const subRes = await db.query(
+            `SELECT id FROM subscriptions WHERE client_id = $1 ORDER BY created_at DESC LIMIT 1`,
+            [id]
+          );
+          if (subRes.rows.length > 0) {
+            subId = subRes.rows[0].id;
+          }
+        }
 
-        if (subRes.rows.length > 0) {
-          const subId = subRes.rows[0].id;
+        if (subId) {
           const subUpdates: string[] = [];
           const subValues: any[] = [subId];
           let subPlaceholderIdx = 2;

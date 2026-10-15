@@ -43,8 +43,13 @@ export async function POST(req: NextRequest) {
       `SELECT start_date, end_date, subscribe_breakfast, subscribe_lunch, subscribe_dinner 
        FROM subscriptions
        WHERE client_id = $1 AND status = 'active'
+         AND (
+           ($2 = 'Breakfast' AND subscribe_breakfast = true) OR
+           ($2 = 'Lunch' AND subscribe_lunch = true) OR
+           ($2 = 'Dinner' AND subscribe_dinner = true)
+         )
        ORDER BY created_at DESC LIMIT 1`,
-      [session.id]
+      [session.id, meal_type]
     );
 
     if (subRes.rows.length === 0) {

@@ -19,27 +19,47 @@ export async function GET(req: NextRequest) {
     try {
       await db.query('BEGIN');
 
-      // Get all active clients with their LATEST subscription starting on or before this date
+      // Get all active clients with their active subscriptions per meal starting on or before this date
       const clients = await db.query(
-        `SELECT u.id, u.name, s.end_date, s.start_date, s.subscribe_breakfast, s.subscribe_lunch, s.subscribe_dinner
+        `SELECT
+           u.id, u.name,
+           sl.start_date as lunch_start, sl.end_date as lunch_end, (sl.id IS NOT NULL) as subscribe_lunch,
+           sd.start_date as dinner_start, sd.end_date as dinner_end, (sd.id IS NOT NULL) as subscribe_dinner,
+           sb.start_date as bfast_start, sb.end_date as bfast_end, (sb.id IS NOT NULL) as subscribe_breakfast
          FROM users u
-         JOIN LATERAL (
+         LEFT JOIN LATERAL (
            SELECT * FROM subscriptions
-           WHERE client_id = u.id AND start_date <= $1 AND status = 'active'
+           WHERE client_id = u.id AND start_date <= $1 AND status = 'active' AND subscribe_lunch = true
            ORDER BY created_at DESC LIMIT 1
-         ) s ON true
+         ) sl ON true
+         LEFT JOIN LATERAL (
+           SELECT * FROM subscriptions
+           WHERE client_id = u.id AND start_date <= $1 AND status = 'active' AND subscribe_dinner = true
+           ORDER BY created_at DESC LIMIT 1
+         ) sd ON true
+         LEFT JOIN LATERAL (
+           SELECT * FROM subscriptions
+           WHERE client_id = u.id AND start_date <= $1 AND status = 'active' AND subscribe_breakfast = true
+           ORDER BY created_at DESC LIMIT 1
+         ) sb ON true
          WHERE u.role = 'client'
-           AND u.is_active = true`,
+           AND u.is_active = true
+           AND (sl.id IS NOT NULL OR sd.id IS NOT NULL OR sb.id IS NOT NULL)`,
         [date]
       );
 
-      // Fetch skip counts for these clients to adjust end_date
+      // Fetch skip counts for these clients to adjust end_date per meal
       const skipCounts = await db.query(
         `SELECT sr.client_id, sr.meal_type, COUNT(*) as skips
          FROM skip_requests sr
          JOIN LATERAL (
            SELECT start_date FROM subscriptions
            WHERE client_id = sr.client_id AND start_date <= $1 AND status = 'active'
+             AND (
+               (sr.meal_type = 'Lunch' AND subscribe_lunch = true) OR
+               (sr.meal_type = 'Dinner' AND subscribe_dinner = true) OR
+               (sr.meal_type = 'Breakfast' AND subscribe_breakfast = true)
+             )
            ORDER BY created_at DESC LIMIT 1
          ) s ON true
          WHERE sr.status = 'approved' AND sr.date >= s.start_date
@@ -58,7 +78,7 @@ export async function GET(req: NextRequest) {
          WHERE date = $1 AND status = 'approved'`,
         [date]
       );
-      const approvedSkips = new Map<string, string>(); // key: `${client_id}-${meal_type}`, value: skip_id
+      const approvedSkips = new Map<string, string>(); // key: \`\${client_id}-\${meal_type}\`, value: skip_id
       for (const row of skipsRes.rows) {
         approvedSkips.set(`${row.client_id}-${row.meal_type}`, row.id);
       }
@@ -66,10 +86,9 @@ export async function GET(req: NextRequest) {
       // Determine active pairs for this date
       const activePairs: { client_id: string; meal_type: string; skipId: string | null }[] = [];
       for (const c of clients.rows) {
-        const baseEnd = new Date(c.end_date);
-
-        const checkMeal = (meal: string, subscribed: boolean) => {
-          if (subscribed) {
+        const checkMeal = (meal: string, subscribed: boolean, endStr: string | null) => {
+          if (subscribed && endStr) {
+            const baseEnd = new Date(endStr);
             const skips = skipsMap.get(`${c.id}-${meal}`) || 0;
             const adjustedEnd = addServiceDays(baseEnd, skips);
             if (new Date(date) <= adjustedEnd) {
@@ -79,9 +98,9 @@ export async function GET(req: NextRequest) {
           }
         };
 
-        checkMeal('Breakfast', c.subscribe_breakfast === true);
-        checkMeal('Lunch', c.subscribe_lunch !== false);
-        checkMeal('Dinner', c.subscribe_dinner !== false);
+        checkMeal('Breakfast', c.subscribe_breakfast === true, c.bfast_end);
+        checkMeal('Lunch', c.subscribe_lunch === true, c.lunch_end);
+        checkMeal('Dinner', c.subscribe_dinner === true, c.dinner_end);
       }
 
       // 1. Insert missing active deliveries in batch

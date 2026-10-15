@@ -38,6 +38,15 @@ interface ClientRow {
   lunch_skips?: string;
   dinner_skips?: string;
   diet_preference?: string;
+  lunch_start?: string;
+  lunch_end?: string;
+  lunch_status?: string;
+  dinner_start?: string;
+  dinner_end?: string;
+  dinner_status?: string;
+  bfast_start?: string;
+  bfast_end?: string;
+  bfast_status?: string;
 }
 
 export default function AdminClientsPage() {
@@ -49,7 +58,7 @@ export default function AdminClientsPage() {
   const [error, setError] = useState('');
 
   const [packages, setPackages] = useState<any[]>([]);
-  const [selectedPkgId, setSelectedPkgId] = useState<string>('custom');
+  const [selectedPkgIds, setSelectedPkgIds] = useState<string[]>([]);
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
 
@@ -81,41 +90,91 @@ export default function AdminClientsPage() {
     return unsub;
   }, []);
 
-  function handleSelectPackage(pkg: any) {
-    setSelectedPkgId(pkg.id);
+  function handleSelectCustom() {
+    setSelectedPkgIds([]);
+    setForm((f) => ({
+      ...f,
+      sub_amount: '',
+    }));
+  }
+
+  function handleTogglePackage(pkg: any) {
     if (pkg.id === 'custom') {
+      handleSelectCustom();
+      return;
+    }
+
+    const isAlreadySel = selectedPkgIds.includes(pkg.id);
+    let nextIds: string[];
+
+    if (isAlreadySel) {
+      nextIds = selectedPkgIds.filter((id) => id !== pkg.id);
+    } else {
+      const meals = pkg.meal_type || '';
+      const isLunchOnly = meals.includes('Lunch') && !meals.includes('Dinner');
+      const isDinnerOnly = meals.includes('Dinner') && !meals.includes('Lunch');
+
+      if (isLunchOnly) {
+        // Replace existing lunch-only package, retain dinner package if selected
+        const withoutOtherLunch = selectedPkgIds.filter((id) => {
+          const p = packages.find((x) => x.id === id);
+          return !p || !p.meal_type.includes('Lunch') || p.meal_type.includes('Dinner');
+        });
+        nextIds = [...withoutOtherLunch, pkg.id];
+      } else if (isDinnerOnly) {
+        // Replace existing dinner-only package, retain lunch package if selected
+        const withoutOtherDinner = selectedPkgIds.filter((id) => {
+          const p = packages.find((x) => x.id === id);
+          return !p || !p.meal_type.includes('Dinner') || p.meal_type.includes('Lunch');
+        });
+        nextIds = [...withoutOtherDinner, pkg.id];
+      } else {
+        // Combined package (e.g. Lunch & Dinner): select only this package
+        nextIds = [pkg.id];
+      }
+    }
+
+    setSelectedPkgIds(nextIds);
+
+    if (nextIds.length === 0) {
       setForm((f) => ({
         ...f,
         sub_amount: '',
       }));
-    } else {
-      const meals = pkg.meal_type;
-      const b = meals.includes('Breakfast');
-      const l = meals.includes('Lunch');
-      const d = meals.includes('Dinner');
-      setForm((f) => {
-        const next = {
-          ...f,
-          sub_amount: String(pkg.price),
-          subscribe_breakfast: b,
-          subscribe_lunch: l,
-          subscribe_dinner: d,
-        };
-        if (f.sub_start) {
-          next.sub_end = calculateEndDate(f.sub_start, pkg.days);
-        }
-        return next;
-      });
+      return;
     }
+
+    const selectedPkgs = packages.filter((p) => nextIds.includes(p.id));
+    const totalPrice = selectedPkgs.reduce((sum, p) => sum + Number(p.price || 0), 0);
+    const maxDays = Math.max(...selectedPkgs.map((p) => Number(p.days || 26)));
+
+    const b = selectedPkgs.some((p) => p.meal_type?.includes('Breakfast'));
+    const l = selectedPkgs.some((p) => p.meal_type?.includes('Lunch'));
+    const d = selectedPkgs.some((p) => p.meal_type?.includes('Dinner'));
+
+    setForm((f) => {
+      const next = {
+        ...f,
+        sub_amount: String(totalPrice),
+        subscribe_breakfast: b,
+        subscribe_lunch: l,
+        subscribe_dinner: d,
+      };
+      if (f.sub_start) {
+        next.sub_end = calculateEndDate(f.sub_start, maxDays);
+      }
+      return next;
+    });
   }
 
   function handleStartDateChange(val: string) {
     setForm((f) => {
       const next = { ...f, sub_start: val };
-      if (selectedPkgId !== 'custom') {
-        const pkg = packages.find((p) => p.id === selectedPkgId);
-        if (pkg) {
-          next.sub_end = calculateEndDate(val, pkg.days);
+      if (selectedPkgIds.length > 0) {
+        const selectedPkgs = packages.filter((p) => selectedPkgIds.includes(p.id));
+        const maxDays = Math.max(...selectedPkgs.map((p) => Number(p.days || 26)));
+        if (maxDays > 0) {
+          next.sub_end = calculateEndDate(val, maxDays);
         }
       }
       return next;
@@ -153,30 +212,64 @@ export default function AdminClientsPage() {
 
   function getAdjustedEndDates(c: ClientRow) {
     const dates: Record<string, Date> = {};
-    if (!c.end_date) return dates;
-    const baseEnd = new Date(c.end_date);
-    
-    if (c.subscribe_breakfast) {
+    const baseLunchEnd = c.lunch_end || c.end_date;
+    const baseDinnerEnd = c.dinner_end || c.end_date;
+    const baseBfastEnd = c.bfast_end || c.end_date;
+
+    if (c.subscribe_breakfast === true && baseBfastEnd) {
       const skips = parseInt(c.breakfast_skips || '0', 10);
-      dates['Breakfast'] = addServiceDays(baseEnd, skips);
+      dates['Breakfast'] = addServiceDays(new Date(baseBfastEnd), skips);
     }
-    if (c.subscribe_lunch !== false) {
+    if (c.subscribe_lunch !== false && baseLunchEnd) {
       const skips = parseInt(c.lunch_skips || '0', 10);
-      dates['Lunch'] = addServiceDays(baseEnd, skips);
+      dates['Lunch'] = addServiceDays(new Date(baseLunchEnd), skips);
     }
-    if (c.subscribe_dinner !== false) {
+    if (c.subscribe_dinner !== false && baseDinnerEnd) {
       const skips = parseInt(c.dinner_skips || '0', 10);
-      dates['Dinner'] = addServiceDays(baseEnd, skips);
+      dates['Dinner'] = addServiceDays(new Date(baseDinnerEnd), skips);
     }
     return dates;
   }
 
+  function remainingDaysPerMeal(c: ClientRow) {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const adjustedDates = getAdjustedEndDates(c);
+    const rem: { Lunch: number | null; Dinner: number | null; Breakfast: number | null } = {
+      Lunch: null,
+      Dinner: null,
+      Breakfast: null,
+    };
+
+    if (c.subscribe_lunch !== false && adjustedDates['Lunch']) {
+      const start = c.lunch_start ? new Date(c.lunch_start) : (c.start_date ? new Date(c.start_date) : today);
+      const fromDate = start > today ? start : today;
+      const end = adjustedDates['Lunch'];
+      rem.Lunch = end < today ? 0 : countServiceDays(fromDate, end);
+    }
+
+    if (c.subscribe_dinner !== false && adjustedDates['Dinner']) {
+      const start = c.dinner_start ? new Date(c.dinner_start) : (c.start_date ? new Date(c.start_date) : today);
+      const fromDate = start > today ? start : today;
+      const end = adjustedDates['Dinner'];
+      rem.Dinner = end < today ? 0 : countServiceDays(fromDate, end);
+    }
+
+    if (c.subscribe_breakfast === true && adjustedDates['Breakfast']) {
+      const start = c.bfast_start ? new Date(c.bfast_start) : (c.start_date ? new Date(c.start_date) : today);
+      const fromDate = start > today ? start : today;
+      const end = adjustedDates['Breakfast'];
+      rem.Breakfast = end < today ? 0 : countServiceDays(fromDate, end);
+    }
+
+    return rem;
+  }
+
   function getSubStatus(c: ClientRow) {
-    if (!c.end_date) return 'expired';
-    if (!c.start_date) return 'expired';
+    if (!c.end_date && !c.lunch_end && !c.dinner_end) return 'expired';
     const today = new Date(todayStr);
     today.setHours(0,0,0,0);
-    const start = new Date(c.start_date);
+    const start = new Date(c.start_date || c.lunch_start || c.dinner_start || todayStr);
     start.setHours(0,0,0,0);
     if (today < start) return 'not_started';
     
@@ -190,26 +283,44 @@ export default function AdminClientsPage() {
   }
 
   function remainingDays(c: ClientRow) {
-    if (!c.end_date) return 0;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const start = c.start_date ? new Date(c.start_date) : today;
-    const fromDate = start > today ? start : today;
-    
-    const adjustedDates = getAdjustedEndDates(c);
-    let maxRem = 0;
-    for (const end of Object.values(adjustedDates)) {
-      if (end >= today) {
-        const rem = countServiceDays(fromDate, end);
-        if (rem > maxRem) maxRem = rem;
-      }
-    }
-    return maxRem;
+    const perMeal = remainingDaysPerMeal(c);
+    const activeValues = [perMeal.Lunch, perMeal.Dinner, perMeal.Breakfast].filter((v): v is number => v !== null);
+    if (activeValues.length === 0) return 0;
+    return Math.max(...activeValues);
   }
 
   async function addClient() {
     setSaving(true); setError('');
     try {
+      const selectedPkgs = packages.filter((p) => selectedPkgIds.includes(p.id));
+      let subPayload: any = undefined;
+
+      if (selectedPkgs.length > 1 && form.sub_start) {
+        subPayload = {
+          subscriptions: selectedPkgs.map((pkg) => ({
+            type: pkg.name,
+            amount: parseFloat(pkg.price),
+            start_date: form.sub_start,
+            end_date: calculateEndDate(form.sub_start, pkg.days || 26),
+            subscribe_breakfast: pkg.meal_type?.includes('Breakfast') ?? false,
+            subscribe_lunch: pkg.meal_type?.includes('Lunch') ?? false,
+            subscribe_dinner: pkg.meal_type?.includes('Dinner') ?? false,
+          })),
+        };
+      } else if (form.sub_amount && form.sub_start && form.sub_end) {
+        subPayload = {
+          subscription: {
+            type: selectedPkgs[0]?.name || 'Monthly',
+            amount: parseFloat(form.sub_amount),
+            start_date: form.sub_start,
+            end_date: form.sub_end,
+            subscribe_breakfast: form.subscribe_breakfast,
+            subscribe_lunch: form.subscribe_lunch,
+            subscribe_dinner: form.subscribe_dinner,
+          },
+        };
+      }
+
       const res = await fetch('/api/admin/clients', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -221,14 +332,7 @@ export default function AdminClientsPage() {
           gmap_link: form.gmap_link,
           password: form.password,
           delivery_note: form.delivery_note,
-          subscription: form.sub_amount && form.sub_start && form.sub_end ? {
-            amount: parseFloat(form.sub_amount),
-            start_date: form.sub_start,
-            end_date: form.sub_end,
-            subscribe_breakfast: form.subscribe_breakfast,
-            subscribe_lunch: form.subscribe_lunch,
-            subscribe_dinner: form.subscribe_dinner,
-          } : undefined,
+          ...subPayload,
           diet_preference: form.diet_preference,
         }),
       });
@@ -243,7 +347,7 @@ export default function AdminClientsPage() {
           diet_preference: 'Veg'
         });
         invalidateCache('/api/admin/clients');
-        setSelectedPkgId('custom');
+        setSelectedPkgIds([]);
         loadClients(true);
       } else {
         setError(data.error ?? 'Failed to add client');
@@ -303,14 +407,38 @@ export default function AdminClientsPage() {
   return (
     <div style={{ animation: 'fadeIn 0.3s ease' }}>
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
         <div>
           <h1 style={{ fontSize: 22, fontWeight: 900, color: 'var(--color-text)', fontFamily: 'Georgia, serif', margin: 0 }}>Clients</h1>
           <p style={{ fontSize: 12, color: 'var(--color-text-light)', margin: '2px 0 0' }}>{activeSubCount} active / {allActiveCount} total active</p>
         </div>
-        <Button onClick={() => setShowAddForm((p) => !p)}>
-          {showAddForm ? '✕ Cancel' : '+ Add Client'}
-        </Button>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+          <a
+            href={`/api/admin/clients/export?status=${statusFilter}&meal=${mealFilter}&search=${encodeURIComponent(search)}`}
+            download
+            style={{
+              padding: '9px 16px',
+              background: '#F0FDF4',
+              color: '#166534',
+              border: '1.5px solid #BBF7D0',
+              borderRadius: 10,
+              fontSize: 12,
+              fontWeight: 700,
+              textDecoration: 'none',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              fontFamily: 'Outfit, sans-serif',
+              cursor: 'pointer',
+              transition: 'all 0.15s ease',
+            }}
+          >
+            📥 Export Excel
+          </a>
+          <Button onClick={() => setShowAddForm((p) => !p)}>
+            {showAddForm ? '✕ Cancel' : '+ Add Client'}
+          </Button>
+        </div>
       </div>
 
       {/* Add Client Form */}
@@ -377,15 +505,26 @@ export default function AdminClientsPage() {
             
             {/* Package Selector */}
             <div style={{ marginBottom: 12 }}>
-              <label style={fieldLabel}>Select Predefined Package</label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <label style={fieldLabel}>Select Predefined Package (Lunch & Dinner can both be selected)</label>
+                {selectedPkgIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleSelectCustom}
+                    style={{ background: 'none', border: 'none', color: 'var(--color-text-light)', fontSize: 11, cursor: 'pointer', textDecoration: 'underline' }}
+                  >
+                    Clear Selection
+                  </button>
+                )}
+              </div>
               <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 6 }}>
                 <button
                   type="button"
-                  onClick={() => handleSelectPackage({ id: 'custom', name: 'Custom Plan', days: '', price: '', meal_type: '', diet_type: '' })}
+                  onClick={handleSelectCustom}
                   style={{
-                    padding: '8px 12px', background: selectedPkgId === 'custom' ? 'var(--color-primary)' : 'white',
-                    color: selectedPkgId === 'custom' ? 'white' : 'var(--color-text-muted)',
-                    border: `1.5px solid ${selectedPkgId === 'custom' ? 'var(--color-primary)' : 'var(--color-border)'}`,
+                    padding: '8px 12px', background: selectedPkgIds.length === 0 ? 'var(--color-primary)' : 'white',
+                    color: selectedPkgIds.length === 0 ? 'white' : 'var(--color-text-muted)',
+                    border: `1.5px solid ${selectedPkgIds.length === 0 ? 'var(--color-primary)' : 'var(--color-border)'}`,
                     borderRadius: 10, fontSize: 11, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap',
                     fontFamily: 'Outfit, sans-serif',
                   }}
@@ -393,25 +532,32 @@ export default function AdminClientsPage() {
                   ⚙️ Custom Plan
                 </button>
                 {packages.map((pkg) => {
-                  const isSel = selectedPkgId === pkg.id;
+                  const isSel = selectedPkgIds.includes(pkg.id);
                   return (
                     <button
                       key={pkg.id}
                       type="button"
-                      onClick={() => handleSelectPackage(pkg)}
+                      onClick={() => handleTogglePackage(pkg)}
                       style={{
                         padding: '8px 12px', background: isSel ? 'var(--color-primary)' : 'white',
                         color: isSel ? 'white' : 'var(--color-text-muted)',
                         border: `1.5px solid ${isSel ? 'var(--color-primary)' : 'var(--color-border)'}`,
                         borderRadius: 10, fontSize: 11, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap',
                         fontFamily: 'Outfit, sans-serif',
+                        display: 'inline-flex', alignItems: 'center', gap: 4,
                       }}
                     >
+                      {isSel && <span>✓</span>}
                       {pkg.name} ({pkg.days}d • ₹{pkg.price})
                     </button>
                   );
                 })}
               </div>
+              {selectedPkgIds.length > 0 && (
+                <div style={{ fontSize: 11, color: 'var(--color-primary)', fontWeight: 700, marginTop: 4 }}>
+                  Selected: {packages.filter(p => selectedPkgIds.includes(p.id)).map(p => `${p.name} (₹${p.price})`).join(' + ')}
+                </div>
+              )}
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10 }}>
@@ -420,7 +566,7 @@ export default function AdminClientsPage() {
                 <input
                   type="number"
                   placeholder="2500"
-                  disabled={selectedPkgId !== 'custom'}
+                  disabled={selectedPkgIds.length > 0}
                   value={form.sub_amount}
                   onChange={(e) => setForm((f) => ({ ...f, sub_amount: e.target.value }))}
                   style={inputSm}
@@ -439,7 +585,7 @@ export default function AdminClientsPage() {
                 <label style={fieldLabel}>End Date</label>
                 <input
                   type="date"
-                  disabled={selectedPkgId !== 'custom'}
+                  disabled={selectedPkgIds.length > 0}
                   value={form.sub_end}
                   onChange={(e) => setForm((f) => ({ ...f, sub_end: e.target.value }))}
                   style={inputSm}
@@ -453,7 +599,7 @@ export default function AdminClientsPage() {
             )}
 
             {/* Checkboxes for meal subscription */}
-            {selectedPkgId === 'custom' && (
+            {selectedPkgIds.length === 0 && (
               <div style={{ display: 'flex', gap: 16, marginTop: 12, flexWrap: 'wrap' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--color-text)', cursor: 'pointer' }}>
                 <input
@@ -626,9 +772,10 @@ export default function AdminClientsPage() {
                 {sorted.map((c, index) => {
                   const status = getSubStatus(c);
                   const rem = remainingDays(c);
+                  const mealRem = remainingDaysPerMeal(c);
                   const isExpired = status === 'expired';
                   const adjustedDates = getAdjustedEndDates(c);
-                  let maxEndDate: Date | null = c.end_date ? new Date(c.end_date) : null;
+                  let maxEndDate: Date | null = null;
                   for (const d of Object.values(adjustedDates)) {
                     if (!maxEndDate || d > maxEndDate) maxEndDate = d;
                   }
@@ -698,12 +845,35 @@ export default function AdminClientsPage() {
                             {maxEndDate ? `Ended ${maxEndDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : 'No sub'}
                           </div>
                         ) : (
-                          <>
-                            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-primary)' }}>{rem} days left</div>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                            {mealRem.Lunch !== null && (
+                              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: 4 }}>
+                                <span>🍱 Lunch:</span>
+                                <span style={{ color: mealRem.Lunch <= 3 ? '#DC2626' : 'var(--color-primary)' }}>
+                                  {mealRem.Lunch} {mealRem.Lunch === 1 ? 'day' : 'days'} left
+                                </span>
+                              </div>
+                            )}
+                            {mealRem.Dinner !== null && (
+                              <div style={{ fontSize: 12, fontWeight: 700, color: '#7C3AED', display: 'flex', alignItems: 'center', gap: 4 }}>
+                                <span>🌙 Dinner:</span>
+                                <span style={{ color: mealRem.Dinner <= 3 ? '#DC2626' : '#7C3AED' }}>
+                                  {mealRem.Dinner} {mealRem.Dinner === 1 ? 'day' : 'days'} left
+                                </span>
+                              </div>
+                            )}
+                            {mealRem.Breakfast !== null && (
+                              <div style={{ fontSize: 12, fontWeight: 700, color: '#D97706', display: 'flex', alignItems: 'center', gap: 4 }}>
+                                <span>🍳 Breakfast:</span>
+                                <span>
+                                  {mealRem.Breakfast} {mealRem.Breakfast === 1 ? 'day' : 'days'} left
+                                </span>
+                              </div>
+                            )}
                             <div style={{ fontSize: 10, color: 'var(--color-text-light)', marginTop: 2 }}>
                               Ends {maxEndDate ? maxEndDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'}
                             </div>
-                          </>
+                          </div>
                         )}
                       </td>
                       <td style={{ ...tdStyle, textAlign: 'right' }}>
@@ -737,12 +907,19 @@ export default function AdminClientsPage() {
           {sorted.map((c) => {
             const status = getSubStatus(c);
             const rem = remainingDays(c);
+            const mealRem = remainingDaysPerMeal(c);
             const isExpired = status === 'expired';
             const adjustedDates = getAdjustedEndDates(c);
-            let maxEndDate: Date | null = c.end_date ? new Date(c.end_date) : null;
+            let maxEndDate: Date | null = null;
             for (const d of Object.values(adjustedDates)) {
               if (!maxEndDate || d > maxEndDate) maxEndDate = d;
             }
+
+            const meals = [
+              c.subscribe_breakfast === true ? 'Breakfast 🍳' : null,
+              c.subscribe_lunch !== false ? 'Lunch 🍱' : null,
+              c.subscribe_dinner !== false ? 'Dinner 🌙' : null,
+            ].filter(Boolean).join(' + ') || 'None';
 
             return (
               <div key={c.id} style={{
@@ -780,19 +957,39 @@ export default function AdminClientsPage() {
                   <div style={{ background: 'var(--color-bg)', borderRadius: 10, padding: '8px 12px', fontSize: 11 }}>
                     {[
                       { label: 'Subscription', value: c.sub_amount ? `₹${Number(c.sub_amount).toLocaleString('en-IN')} / month` : '—' },
-                      { label: 'Subscribed Meals', value: [
-                        c.subscribe_breakfast === true ? 'Breakfast 🍳' : null,
-                        c.subscribe_lunch !== false ? 'Lunch 🍱' : null,
-                        c.subscribe_dinner !== false ? 'Dinner 🌙' : null,
-                      ].filter(Boolean).join(' + ') || 'None' },
+                      { label: 'Subscribed Meals', value: meals },
                       { label: 'Expires',       value: maxEndDate ? maxEndDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—' },
-                      { label: 'Days left',     value: `${rem} days` },
                     ].map(({ label, value }) => (
                       <div key={label} style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
                         <span style={{ color: 'var(--color-text-light)' }}>{label}</span>
-                        <span style={{ fontWeight: 700, color: label === 'Days left' ? 'var(--color-primary)' : 'var(--color-text)' }}>{value}</span>
+                        <span style={{ fontWeight: 700, color: 'var(--color-text)' }}>{value}</span>
                       </div>
                     ))}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginTop: 4, paddingTop: 4, borderTop: '1px dashed var(--color-border)' }}>
+                      <span style={{ color: 'var(--color-text-light)' }}>Days left</span>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, alignItems: 'flex-end' }}>
+                        {mealRem.Lunch !== null && (
+                          <span style={{ fontWeight: 700, color: mealRem.Lunch <= 3 ? '#DC2626' : 'var(--color-primary)', fontSize: 11 }}>
+                            🍱 Lunch: {mealRem.Lunch}d left
+                          </span>
+                        )}
+                        {mealRem.Dinner !== null && (
+                          <span style={{ fontWeight: 700, color: mealRem.Dinner <= 3 ? '#DC2626' : '#7C3AED', fontSize: 11 }}>
+                            🌙 Dinner: {mealRem.Dinner}d left
+                          </span>
+                        )}
+                        {mealRem.Breakfast !== null && (
+                          <span style={{ fontWeight: 700, color: '#D97706', fontSize: 11 }}>
+                            🍳 Breakfast: {mealRem.Breakfast}d left
+                          </span>
+                        )}
+                        {mealRem.Lunch === null && mealRem.Dinner === null && mealRem.Breakfast === null && (
+                          <span style={{ fontWeight: 700, color: 'var(--color-primary)', fontSize: 11 }}>
+                            {rem} days
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 )}
 

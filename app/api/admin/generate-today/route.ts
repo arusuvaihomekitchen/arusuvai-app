@@ -21,27 +21,47 @@ export async function POST(req: NextRequest) {
     try {
       await client.query('BEGIN');
 
-      // 1. Get all active clients with valid subscription for today, including meal flags
+      // 1. Get all active clients with valid subscription per meal for today
       const clients = await client.query(
-        `SELECT u.id, u.name, s.subscribe_breakfast, s.subscribe_lunch, s.subscribe_dinner, s.start_date, s.end_date
+        `SELECT
+           u.id, u.name,
+           sl.start_date as lunch_start, sl.end_date as lunch_end, (sl.id IS NOT NULL) as subscribe_lunch,
+           sd.start_date as dinner_start, sd.end_date as dinner_end, (sd.id IS NOT NULL) as subscribe_dinner,
+           sb.start_date as bfast_start, sb.end_date as bfast_end, (sb.id IS NOT NULL) as subscribe_breakfast
          FROM users u
-         JOIN LATERAL (
+         LEFT JOIN LATERAL (
            SELECT * FROM subscriptions
-           WHERE client_id = u.id AND start_date <= $1 AND status = 'active'
+           WHERE client_id = u.id AND start_date <= $1 AND status = 'active' AND subscribe_lunch = true
            ORDER BY created_at DESC LIMIT 1
-         ) s ON true
+         ) sl ON true
+         LEFT JOIN LATERAL (
+           SELECT * FROM subscriptions
+           WHERE client_id = u.id AND start_date <= $1 AND status = 'active' AND subscribe_dinner = true
+           ORDER BY created_at DESC LIMIT 1
+         ) sd ON true
+         LEFT JOIN LATERAL (
+           SELECT * FROM subscriptions
+           WHERE client_id = u.id AND start_date <= $1 AND status = 'active' AND subscribe_breakfast = true
+           ORDER BY created_at DESC LIMIT 1
+         ) sb ON true
          WHERE u.role = 'client'
-           AND u.is_active = true`,
+           AND u.is_active = true
+           AND (sl.id IS NOT NULL OR sd.id IS NOT NULL OR sb.id IS NOT NULL)`,
          [today]
       );
 
-      // Fetch skip counts for these clients to adjust end_date
+      // Fetch skip counts for these clients to adjust end_date per meal
       const skipCounts = await client.query(
         `SELECT sr.client_id, sr.meal_type, COUNT(*) as skips
          FROM skip_requests sr
          JOIN LATERAL (
            SELECT start_date FROM subscriptions
            WHERE client_id = sr.client_id AND start_date <= $1 AND status = 'active'
+             AND (
+               (sr.meal_type = 'Lunch' AND subscribe_lunch = true) OR
+               (sr.meal_type = 'Dinner' AND subscribe_dinner = true) OR
+               (sr.meal_type = 'Breakfast' AND subscribe_breakfast = true)
+             )
            ORDER BY created_at DESC LIMIT 1
          ) s ON true
          WHERE sr.status = 'approved' AND sr.date >= s.start_date
@@ -54,36 +74,23 @@ export async function POST(req: NextRequest) {
         skipsMap.set(`${row.client_id}-${row.meal_type}`, parseInt(row.skips, 10));
       }
 
-      // We'll need addServiceDays here. Since we're in an API route, we can inline a quick helper or import it.
-      // Wait, we can import it at the top of the file.
-      // Let's assume addServiceDays is imported.
-      
       // Create set of active client_id + meal_type pairs
       const activePairs: { client_id: string; meal_type: string }[] = [];
       for (const c of clients.rows) {
-        const baseEnd = new Date(c.end_date);
-        
-        if (c.subscribe_breakfast === true) {
-          const skips = skipsMap.get(`${c.id}-Breakfast`) || 0;
-          const adjustedEnd = addServiceDays(baseEnd, skips);
-          if (new Date(today) <= adjustedEnd) {
-            activePairs.push({ client_id: c.id, meal_type: 'Breakfast' });
+        const checkMeal = (meal: string, subscribed: boolean, endStr: string | null) => {
+          if (subscribed && endStr) {
+            const baseEnd = new Date(endStr);
+            const skips = skipsMap.get(`${c.id}-${meal}`) || 0;
+            const adjustedEnd = addServiceDays(baseEnd, skips);
+            if (new Date(today) <= adjustedEnd) {
+              activePairs.push({ client_id: c.id, meal_type: meal });
+            }
           }
-        }
-        if (c.subscribe_lunch !== false) {
-          const skips = skipsMap.get(`${c.id}-Lunch`) || 0;
-          const adjustedEnd = addServiceDays(baseEnd, skips);
-          if (new Date(today) <= adjustedEnd) {
-            activePairs.push({ client_id: c.id, meal_type: 'Lunch' });
-          }
-        }
-        if (c.subscribe_dinner !== false) {
-          const skips = skipsMap.get(`${c.id}-Dinner`) || 0;
-          const adjustedEnd = addServiceDays(baseEnd, skips);
-          if (new Date(today) <= adjustedEnd) {
-            activePairs.push({ client_id: c.id, meal_type: 'Dinner' });
-          }
-        }
+        };
+
+        checkMeal('Breakfast', c.subscribe_breakfast === true, c.bfast_end);
+        checkMeal('Lunch', c.subscribe_lunch === true, c.lunch_end);
+        checkMeal('Dinner', c.subscribe_dinner === true, c.dinner_end);
       }
 
       // 2. Insert missing active deliveries
