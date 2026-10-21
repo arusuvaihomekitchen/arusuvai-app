@@ -54,7 +54,10 @@ export async function GET(req: NextRequest) {
          p.status as payment_status,
          COALESCE(b_skips.count, 0) as breakfast_skips,
          COALESCE(l_skips.count, 0) as lunch_skips,
-         COALESCE(d_skips.count, 0) as dinner_skips
+         COALESCE(d_skips.count, 0) as dinner_skips,
+         COALESCE(b_rem_skips.count, 0) as breakfast_rem_skips,
+         COALESCE(l_rem_skips.count, 0) as lunch_rem_skips,
+         COALESCE(d_rem_skips.count, 0) as dinner_rem_skips
        FROM users u
        LEFT JOIN LATERAL (
          SELECT * FROM subscriptions
@@ -90,14 +93,29 @@ export async function GET(req: NextRequest) {
        ) l_skips ON true
        LEFT JOIN LATERAL (
          SELECT COUNT(*) as count FROM skip_requests sr
+         WHERE sr.client_id = u.id AND sr.meal_type = 'Lunch' AND sr.status = 'approved' 
+           AND sr.date >= GREATEST(CURRENT_DATE, COALESCE(sl.start_date, s_latest.start_date))
+       ) l_rem_skips ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) as count FROM skip_requests sr
          WHERE sr.client_id = u.id AND sr.meal_type = 'Dinner' AND sr.status = 'approved' 
            AND sr.date >= COALESCE(sd.start_date, s_latest.start_date)
        ) d_skips ON true
        LEFT JOIN LATERAL (
          SELECT COUNT(*) as count FROM skip_requests sr
+         WHERE sr.client_id = u.id AND sr.meal_type = 'Dinner' AND sr.status = 'approved' 
+           AND sr.date >= GREATEST(CURRENT_DATE, COALESCE(sd.start_date, s_latest.start_date))
+       ) d_rem_skips ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) as count FROM skip_requests sr
          WHERE sr.client_id = u.id AND sr.meal_type = 'Breakfast' AND sr.status = 'approved' 
            AND sr.date >= COALESCE(sb.start_date, s_latest.start_date)
        ) b_skips ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) as count FROM skip_requests sr
+         WHERE sr.client_id = u.id AND sr.meal_type = 'Breakfast' AND sr.status = 'approved' 
+           AND sr.date >= GREATEST(CURRENT_DATE, COALESCE(sb.start_date, s_latest.start_date))
+       ) b_rem_skips ON true
        WHERE u.role = 'client'
        ORDER BY u.name`
     );
@@ -159,30 +177,36 @@ export async function GET(req: NextRequest) {
 
       if (c.subscribe_lunch !== false && baseLunchEnd) {
         const lSkips = parseInt(c.lunch_skips || '0', 10);
+        const lRemSkips = parseInt(c.lunch_rem_skips || '0', 10);
         const lAdj = addServiceDays(new Date(baseLunchEnd), lSkips);
         const lStart = c.lunch_start ? new Date(c.lunch_start) : today;
         const lFrom = lStart > today ? lStart : today;
-        const days = lAdj < today ? 0 : countServiceDays(lFrom, lAdj);
+        const calDays = lAdj < today ? 0 : countServiceDays(lFrom, lAdj);
+        const days = Math.max(0, calDays - lRemSkips);
         lunchDaysLeft = `${days} days`;
         maxEnd = lAdj;
       }
 
       if (c.subscribe_dinner !== false && baseDinnerEnd) {
         const dSkips = parseInt(c.dinner_skips || '0', 10);
+        const dRemSkips = parseInt(c.dinner_rem_skips || '0', 10);
         const dAdj = addServiceDays(new Date(baseDinnerEnd), dSkips);
         const dStart = c.dinner_start ? new Date(c.dinner_start) : today;
         const dFrom = dStart > today ? dStart : today;
-        const days = dAdj < today ? 0 : countServiceDays(dFrom, dAdj);
+        const calDays = dAdj < today ? 0 : countServiceDays(dFrom, dAdj);
+        const days = Math.max(0, calDays - dRemSkips);
         dinnerDaysLeft = `${days} days`;
         if (!maxEnd || dAdj.getTime() > maxEnd.getTime()) maxEnd = dAdj;
       }
 
       if (c.subscribe_breakfast === true && baseBfastEnd) {
         const bSkips = parseInt(c.breakfast_skips || '0', 10);
+        const bRemSkips = parseInt(c.breakfast_rem_skips || '0', 10);
         const bAdj = addServiceDays(new Date(baseBfastEnd), bSkips);
         const bStart = c.bfast_start ? new Date(c.bfast_start) : today;
         const bFrom = bStart > today ? bStart : today;
-        const days = bAdj < today ? 0 : countServiceDays(bFrom, bAdj);
+        const calDays = bAdj < today ? 0 : countServiceDays(bFrom, bAdj);
+        const days = Math.max(0, calDays - bRemSkips);
         bfastDaysLeft = `${days} days`;
         if (!maxEnd || bAdj.getTime() > maxEnd.getTime()) maxEnd = bAdj;
       }

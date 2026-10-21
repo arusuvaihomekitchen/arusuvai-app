@@ -8,7 +8,12 @@ import { useTranslation } from '@/i18n';
 
 export default function ClientHomePage() {
   const { t } = useTranslation();
-  const [sub, setSub] = useState<(Subscription & { total_service_days?: number; remaining_service_days?: number, skipCounts?: { meal_type: string, count: number }[] }) | null>(null);
+  const [sub, setSub] = useState<(Subscription & { 
+    total_service_days?: number; 
+    remaining_service_days?: number; 
+    skipCounts?: { meal_type: string, count: number }[];
+    remainingSkipCounts?: { meal_type: string, count: number }[];
+  }) | null>(null);
   const [deliveries, setDeliveries] = useState<DailyDelivery[]>([]);
   const [history, setHistory] = useState<Record<string, DailyDelivery[]>>({});
   const [loading, setLoading] = useState(true);
@@ -96,6 +101,10 @@ export default function ClientHomePage() {
   const lSkips = sub?.skipCounts?.find(s => s.meal_type === 'Lunch')?.count || 0;
   const dSkips = sub?.skipCounts?.find(s => s.meal_type === 'Dinner')?.count || 0;
 
+  const bRemSkips = sub?.remainingSkipCounts?.find(s => s.meal_type === 'Breakfast')?.count || 0;
+  const lRemSkips = sub?.remainingSkipCounts?.find(s => s.meal_type === 'Lunch')?.count || 0;
+  const dRemSkips = sub?.remainingSkipCounts?.find(s => s.meal_type === 'Dinner')?.count || 0;
+
   let maxEndDate: Date | null = sub?.end_date ? new Date(sub.end_date) : null;
   if (sub && maxEndDate) {
     const dates: Date[] = [];
@@ -140,16 +149,17 @@ export default function ClientHomePage() {
       ) : sub ? (() => {
           const fromDate = (sub.start_date && new Date(sub.start_date) > today) ? new Date(sub.start_date) : today;
           
-          const getRem = (subscribed: boolean, skips: number) => {
+          const getRem = (subscribed: boolean, skips: number, remSkips: number) => {
             if (!subscribed || !sub.end_date) return null;
             const end = addServiceDays(new Date(sub.end_date), skips);
             if (end < today) return 0;
-            return countServiceDays(fromDate, end);
+            const calDays = countServiceDays(fromDate, end);
+            return Math.max(0, calDays - remSkips);
           };
 
-          const bRem = getRem(sub?.subscribe_breakfast === true, bSkips);
-          const lRem = getRem(sub?.subscribe_lunch !== false, lSkips);
-          const dRem = getRem(sub?.subscribe_dinner !== false, dSkips);
+          const bRem = getRem(sub?.subscribe_breakfast === true, bSkips, bRemSkips);
+          const lRem = getRem(sub?.subscribe_lunch !== false, lSkips, lRemSkips);
+          const dRem = getRem(sub?.subscribe_dinner !== false, dSkips, dRemSkips);
 
           const maxRem = Math.max(bRem || 0, lRem || 0, dRem || 0);
 

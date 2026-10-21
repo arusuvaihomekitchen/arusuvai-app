@@ -45,6 +45,8 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   const [showEditModal, setShowEditModal] = useState(false);
   const [showSkipModal, setShowSkipModal] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [subToDelete, setSubToDelete] = useState<any | null>(null);
+  const [deletingSub, setDeletingSub] = useState(false);
 
   // Packages list
   const [packages, setPackages] = useState<{ id: string; name: string; days: number; price: number; meal_type: string; diet_type: string }[]>([]);
@@ -62,6 +64,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
     is_active: true,
     subscription_id: '',
     sub_amount: '', start_date: '', end_date: '',
+    sub_status: 'active',
     subscribe_breakfast: false, subscribe_lunch: true, subscribe_dinner: true,
     diet_preference: 'Veg',
   });
@@ -108,7 +111,9 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
     const adjEnd = addServiceDays(new Date(sub.end_date), skips);
     adjEnd.setHours(0, 0, 0, 0);
     if (adjEnd < today) return 0;
-    return countServiceDays(fromDate, adjEnd);
+    const calDays = countServiceDays(fromDate, adjEnd);
+    const remSkips = parseInt(data?.remainingSkipCounts?.find((s: any) => s.meal_type === meal)?.count || '0', 10);
+    return Math.max(0, calDays - remSkips);
   }
 
   function getMealStatus(sub: any, meal: string) {
@@ -225,6 +230,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       sub_amount: s?.amount !== undefined ? String(s.amount) : '',
       start_date: s?.start_date ? s.start_date.slice(0, 10) : '',
       end_date: s?.end_date ? s.end_date.slice(0, 10) : '',
+      sub_status: s?.status || 'active',
       subscribe_breakfast: s?.subscribe_breakfast === true,
       subscribe_lunch: s?.subscribe_lunch !== false,
       subscribe_dinner: s?.subscribe_dinner !== false,
@@ -242,9 +248,10 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       sub_amount: s.amount !== undefined ? String(s.amount) : '',
       start_date: s.start_date ? s.start_date.slice(0, 10) : '',
       end_date: s.end_date ? s.end_date.slice(0, 10) : '',
+      sub_status: s.status || 'active',
       subscribe_breakfast: s.subscribe_breakfast === true,
-      subscribe_lunch: s.subscribe_lunch !== false,
-      subscribe_dinner: s.subscribe_dinner !== false,
+      subscribe_lunch: s.subscribe_lunch === true,
+      subscribe_dinner: s.subscribe_dinner === true,
     }));
   }
 
@@ -380,6 +387,33 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         setError(json.error ?? 'Failed to delete client');
       }
     } finally { setSaving(false); }
+  }
+
+  async function handleDeleteSubscription(subId?: string) {
+    const idToDelete = subId || subToDelete?.id;
+    if (!idToDelete) return;
+    setDeletingSub(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/admin/clients/${id}/subscription?subscription_id=${idToDelete}`, {
+        method: 'DELETE',
+      });
+      const json = await res.json();
+      if (json.success) {
+        invalidateCache('/api/admin/clients');
+        invalidateCache(`/api/admin/clients/${id}`);
+        invalidateCache('/api/admin/today');
+        setSubToDelete(null);
+        setShowEditModal(false);
+        loadData(true);
+      } else {
+        setError(json.error ?? 'Failed to delete subscription');
+      }
+    } catch {
+      setError('An error occurred while deleting subscription');
+    } finally {
+      setDeletingSub(false);
+    }
   }
 
   if (loading) {
@@ -566,6 +600,14 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                       >
                         🔄 Renew
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setSubToDelete(lunchSub)}
+                        title="Delete this lunch subscription"
+                        style={{ background: 'white', border: '1px solid #FCA5A5', color: '#DC2626', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        🗑️ Delete
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -638,6 +680,14 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                       >
                         🔄 Renew
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setSubToDelete(dinnerSub)}
+                        title="Delete this dinner subscription"
+                        style={{ background: 'white', border: '1px solid #FCA5A5', color: '#DC2626', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        🗑️ Delete
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -670,9 +720,19 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                     {bfastStatus === 'active' ? 'Active' : bfastStatus === 'not_started' ? 'Not Started' : 'Expired'}
                   </Badge>
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--color-text-muted)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--color-text-muted)', marginTop: 4, paddingTop: 4, borderTop: '1px dashed #CBD5E1' }}>
                   <span>Period: {new Date(bfastSub.start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – {new Date(bfastSub.end_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span>
-                  <span style={{ fontWeight: 900, color: '#B45309' }}>{bfastDays !== null ? `${bfastDays} days left` : '—'}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontWeight: 900, color: '#B45309' }}>{bfastDays !== null ? `${bfastDays} days left` : '—'}</span>
+                    <button
+                      type="button"
+                      onClick={() => setSubToDelete(bfastSub)}
+                      title="Delete this breakfast subscription"
+                      style={{ background: 'white', border: '1px solid #FCA5A5', color: '#DC2626', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      🗑️ Delete
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1006,9 +1066,35 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
 
         {/* Subscription section */}
         <div style={{ background: 'var(--color-primary-light)', borderRadius: 14, padding: 14, marginTop: 14, marginBottom: 14 }}>
-          <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-primary)', textTransform: 'uppercase', marginBottom: 10 }}>Subscription Details</div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-primary)', textTransform: 'uppercase' }}>Subscription Details</div>
+            {editForm.subscription_id && (
+              <button
+                type="button"
+                onClick={() => {
+                  const targetSub = (data?.subscriptions || []).find((s: any) => s.id === editForm.subscription_id);
+                  setSubToDelete(targetSub || { id: editForm.subscription_id, amount: editForm.sub_amount });
+                }}
+                style={{
+                  background: '#FEE2E2',
+                  border: '1px solid #FCA5A5',
+                  color: '#DC2626',
+                  borderRadius: 6,
+                  padding: '4px 10px',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4
+                }}
+              >
+                🗑️ Delete This Plan
+              </button>
+            )}
+          </div>
 
-          {data?.subscriptions && data.subscriptions.length > 1 && (
+          {data?.subscriptions && data.subscriptions.length > 0 && (
             <div style={{ marginBottom: 12 }}>
               <label style={fieldLabel}>Select Subscription Plan to Edit</label>
               <select
@@ -1044,6 +1130,18 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                 />
               </div>
             ))}
+            <div>
+              <label style={fieldLabel}>Plan Status</label>
+              <select
+                value={editForm.sub_status || 'active'}
+                onChange={(e) => setEditForm((f) => ({ ...f, sub_status: e.target.value }))}
+                style={{ ...inputSm, background: 'white' }}
+              >
+                <option value="active">Active</option>
+                <option value="expired">Expired</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+            </div>
           </div>
           {editForm.start_date && editForm.end_date && (
             <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-primary)', marginTop: 8 }}>
@@ -1164,6 +1262,19 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         cancelText="Cancel"
         variant="danger"
         loading={saving}
+      />
+
+      {/* Delete Subscription Confirmation Modal */}
+      <CustomConfirmModal
+        open={!!subToDelete}
+        onClose={() => setSubToDelete(null)}
+        onConfirm={() => handleDeleteSubscription(subToDelete?.id)}
+        title="Delete Subscription Plan"
+        message={subToDelete ? `Are you sure you want to permanently delete this ${subToDelete.subscribe_lunch && subToDelete.subscribe_dinner ? 'Lunch & Dinner' : subToDelete.subscribe_lunch ? 'Lunch' : subToDelete.subscribe_dinner ? 'Dinner' : subToDelete.subscribe_breakfast ? 'Breakfast' : 'meal'} subscription plan (₹${subToDelete.amount || ''})? This will remove the subscription and stop daily deliveries for this plan.` : ''}
+        confirmText="Delete Plan"
+        cancelText="Cancel"
+        variant="danger"
+        loading={deletingSub}
       />
     </div>
   );

@@ -37,6 +37,9 @@ interface ClientRow {
   breakfast_skips?: string;
   lunch_skips?: string;
   dinner_skips?: string;
+  breakfast_rem_skips?: string;
+  lunch_rem_skips?: string;
+  dinner_rem_skips?: string;
   diet_preference?: string;
   lunch_start?: string;
   lunch_end?: string;
@@ -245,21 +248,27 @@ export default function AdminClientsPage() {
       const start = c.lunch_start ? new Date(c.lunch_start) : (c.start_date ? new Date(c.start_date) : today);
       const fromDate = start > today ? start : today;
       const end = adjustedDates['Lunch'];
-      rem.Lunch = end < today ? 0 : countServiceDays(fromDate, end);
+      const calDays = end < today ? 0 : countServiceDays(fromDate, end);
+      const remSkips = parseInt(c.lunch_rem_skips || '0', 10);
+      rem.Lunch = Math.max(0, calDays - remSkips);
     }
 
     if (c.subscribe_dinner !== false && adjustedDates['Dinner']) {
       const start = c.dinner_start ? new Date(c.dinner_start) : (c.start_date ? new Date(c.start_date) : today);
       const fromDate = start > today ? start : today;
       const end = adjustedDates['Dinner'];
-      rem.Dinner = end < today ? 0 : countServiceDays(fromDate, end);
+      const calDays = end < today ? 0 : countServiceDays(fromDate, end);
+      const remSkips = parseInt(c.dinner_rem_skips || '0', 10);
+      rem.Dinner = Math.max(0, calDays - remSkips);
     }
 
     if (c.subscribe_breakfast === true && adjustedDates['Breakfast']) {
       const start = c.bfast_start ? new Date(c.bfast_start) : (c.start_date ? new Date(c.start_date) : today);
       const fromDate = start > today ? start : today;
       const end = adjustedDates['Breakfast'];
-      rem.Breakfast = end < today ? 0 : countServiceDays(fromDate, end);
+      const calDays = end < today ? 0 : countServiceDays(fromDate, end);
+      const remSkips = parseInt(c.breakfast_rem_skips || '0', 10);
+      rem.Breakfast = Math.max(0, calDays - remSkips);
     }
 
     return rem;

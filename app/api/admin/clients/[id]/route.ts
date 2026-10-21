@@ -44,7 +44,9 @@ export async function GET(
     const subscription = latestActiveSub || allSubs[0] || null;
 
     // Compute skip counts per meal
+    const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     const skipsByMeal: Record<string, number> = { Breakfast: 0, Lunch: 0, Dinner: 0 };
+    const remainingSkipsByMeal: Record<string, number> = { Breakfast: 0, Lunch: 0, Dinner: 0 };
     if (allSubs.length > 0) {
       const countsRes = await pool.query(
         `SELECT meal_type, date, COUNT(*) as count
@@ -58,10 +60,14 @@ export async function GET(
         const start = meal === 'Lunch' ? lunchSub?.start_date : meal === 'Dinner' ? dinnerSub?.start_date : bfastSub?.start_date;
         if (start && r.date >= start) {
           skipsByMeal[meal] = (skipsByMeal[meal] || 0) + parseInt(r.count, 10);
+          if (r.date >= todayIST) {
+            remainingSkipsByMeal[meal] = (remainingSkipsByMeal[meal] || 0) + parseInt(r.count, 10);
+          }
         }
       }
     }
     const skipCounts = Object.entries(skipsByMeal).map(([meal_type, count]) => ({ meal_type, count }));
+    const remainingSkipCounts = Object.entries(remainingSkipsByMeal).map(([meal_type, count]) => ({ meal_type, count }));
 
     // Fetch skip requests
     const skipsRes = await pool.query(
@@ -91,6 +97,7 @@ export async function GET(
         breakfast_sub: bfastSub,
         skips: skipsRes.rows,
         skipCounts,
+        remainingSkipCounts,
         deliveries: deliveriesRes.rows,
       },
     });
@@ -112,7 +119,7 @@ export async function PATCH(
 
     const { id } = await params;
     const body = await req.json();
-    const { name, phone_number, location, pincode, gmap_link, password, delivery_note, diet_preference, is_active, sub_amount, start_date, end_date, subscribe_lunch, subscribe_dinner, subscribe_breakfast } = body;
+    const { name, phone_number, location, pincode, gmap_link, password, delivery_note, diet_preference, is_active, sub_amount, start_date, end_date, sub_status, subscribe_lunch, subscribe_dinner, subscribe_breakfast } = body;
     if (pincode !== undefined && !pincode.trim()) {
       return NextResponse.json<ApiResponse>({ success: false, error: 'Pincode is required' }, { status: 400 });
     }
@@ -176,7 +183,7 @@ export async function PATCH(
       }
 
       // Update subscription if details are provided
-      if (sub_amount !== undefined || start_date !== undefined || end_date !== undefined || subscribe_lunch !== undefined || subscribe_dinner !== undefined || body.subscription_id) {
+      if (sub_amount !== undefined || start_date !== undefined || end_date !== undefined || subscribe_lunch !== undefined || subscribe_dinner !== undefined || sub_status !== undefined || body.status !== undefined || body.subscription_id) {
         let subId = body.subscription_id;
         if (!subId) {
           const subRes = await db.query(
@@ -204,6 +211,10 @@ export async function PATCH(
           if (end_date !== undefined) {
             subUpdates.push(`end_date = $${subPlaceholderIdx++}`);
             subValues.push(end_date || null);
+          }
+          if (sub_status !== undefined || body.status !== undefined) {
+            subUpdates.push(`status = $${subPlaceholderIdx++}`);
+            subValues.push(sub_status || body.status);
           }
           if (subscribe_lunch !== undefined) {
             subUpdates.push(`subscribe_lunch = $${subPlaceholderIdx++}`);

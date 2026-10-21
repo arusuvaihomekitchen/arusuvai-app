@@ -76,3 +76,77 @@ export async function POST(
     return NextResponse.json<ApiResponse>({ success: false, error: 'Server error' }, { status: 500 });
   }
 }
+
+export async function DELETE(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const session = await getSession();
+    if (!session || session.role !== 'admin') {
+      return NextResponse.json<ApiResponse>({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const { id: clientId } = await params;
+    const { searchParams } = new URL(req.url);
+    const subscriptionId = searchParams.get('subscription_id') || searchParams.get('id');
+
+    if (!subscriptionId) {
+      return NextResponse.json<ApiResponse>({ success: false, error: 'Subscription ID is required' }, { status: 400 });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      // Verify subscription belongs to this client
+      const subRes = await client.query(
+        `SELECT * FROM subscriptions WHERE id = $1 AND client_id = $2`,
+        [subscriptionId, clientId]
+      );
+
+      if (subRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return NextResponse.json<ApiResponse>({ success: false, error: 'Subscription not found' }, { status: 404 });
+      }
+
+      const sub = subRes.rows[0];
+
+      // Clean up or adjust unpaid payment record linked to this subscription
+      const paymentRes = await client.query(
+        `SELECT * FROM payments WHERE subscription_id = $1 AND client_id = $2 AND status = 'unpaid'`,
+        [subscriptionId, clientId]
+      );
+
+      if (paymentRes.rows.length > 0) {
+        for (const p of paymentRes.rows) {
+          const newAmount = Number(p.amount) - Number(sub.amount);
+          if (newAmount <= 0) {
+            await client.query(`DELETE FROM payments WHERE id = $1`, [p.id]);
+          } else {
+            await client.query(`UPDATE payments SET amount = $1, subscription_id = NULL WHERE id = $2`, [newAmount, p.id]);
+          }
+        }
+      }
+
+      // Delete the subscription
+      await client.query(
+        `DELETE FROM subscriptions WHERE id = $1 AND client_id = $2`,
+        [subscriptionId, clientId]
+      );
+
+      await client.query('COMMIT');
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+
+    return NextResponse.json<ApiResponse>({ success: true });
+  } catch (err) {
+    console.error('[admin/clients/[id]/subscription DELETE]', err);
+    return NextResponse.json<ApiResponse>({ success: false, error: 'Server error' }, { status: 500 });
+  }
+}
+

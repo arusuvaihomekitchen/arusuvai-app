@@ -39,7 +39,10 @@ export async function GET() {
          p.status as payment_status,
          COALESCE(b_skips.count, 0) as breakfast_skips,
          COALESCE(l_skips.count, 0) as lunch_skips,
-         COALESCE(d_skips.count, 0) as dinner_skips
+         COALESCE(d_skips.count, 0) as dinner_skips,
+         COALESCE(b_rem_skips.count, 0) as breakfast_rem_skips,
+         COALESCE(l_rem_skips.count, 0) as lunch_rem_skips,
+         COALESCE(d_rem_skips.count, 0) as dinner_rem_skips
        FROM users u
        LEFT JOIN LATERAL (
          SELECT * FROM subscriptions
@@ -75,14 +78,29 @@ export async function GET() {
        ) l_skips ON true
        LEFT JOIN LATERAL (
          SELECT COUNT(*) as count FROM skip_requests sr
+         WHERE sr.client_id = u.id AND sr.meal_type = 'Lunch' AND sr.status = 'approved' 
+           AND sr.date >= GREATEST(CURRENT_DATE, COALESCE(sl.start_date, s_latest.start_date))
+       ) l_rem_skips ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) as count FROM skip_requests sr
          WHERE sr.client_id = u.id AND sr.meal_type = 'Dinner' AND sr.status = 'approved' 
            AND sr.date >= COALESCE(sd.start_date, s_latest.start_date)
        ) d_skips ON true
        LEFT JOIN LATERAL (
          SELECT COUNT(*) as count FROM skip_requests sr
+         WHERE sr.client_id = u.id AND sr.meal_type = 'Dinner' AND sr.status = 'approved' 
+           AND sr.date >= GREATEST(CURRENT_DATE, COALESCE(sd.start_date, s_latest.start_date))
+       ) d_rem_skips ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) as count FROM skip_requests sr
          WHERE sr.client_id = u.id AND sr.meal_type = 'Breakfast' AND sr.status = 'approved' 
            AND sr.date >= COALESCE(sb.start_date, s_latest.start_date)
        ) b_skips ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) as count FROM skip_requests sr
+         WHERE sr.client_id = u.id AND sr.meal_type = 'Breakfast' AND sr.status = 'approved' 
+           AND sr.date >= GREATEST(CURRENT_DATE, COALESCE(sb.start_date, s_latest.start_date))
+       ) b_rem_skips ON true
        WHERE u.role = 'client'
        ORDER BY u.name`
     );

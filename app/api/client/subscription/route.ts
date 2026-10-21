@@ -47,32 +47,54 @@ export async function GET() {
       subscribe_breakfast: hasBfast,
     };
 
-    const skipsResult = await pool.query(
-      `SELECT meal_type, COUNT(*) as count 
-       FROM skip_requests 
-       WHERE client_id = $1 AND status = 'approved' 
-       GROUP BY meal_type`,
-      [session.id]
-    );
+    const lunchSub = activeSubs.find(s => s.subscribe_lunch) || null;
+    const dinnerSub = activeSubs.find(s => s.subscribe_dinner) || null;
+    const bfastSub = activeSubs.find(s => s.subscribe_breakfast) || null;
 
-    const skipCounts = skipsResult.rows.map(r => ({
-      meal_type: r.meal_type,
-      count: parseInt(r.count, 10)
-    }));
+    const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const skipsByMeal: Record<string, number> = { Breakfast: 0, Lunch: 0, Dinner: 0 };
+    const remainingSkipsByMeal: Record<string, number> = { Breakfast: 0, Lunch: 0, Dinner: 0 };
+
+    if (allSubs.length > 0) {
+      const countsRes = await pool.query(
+        `SELECT meal_type, date, COUNT(*) as count 
+         FROM skip_requests 
+         WHERE client_id = $1 AND status = 'approved' 
+         GROUP BY meal_type, date`,
+        [session.id]
+      );
+      for (const r of countsRes.rows) {
+        const meal = r.meal_type;
+        const start = meal === 'Lunch' ? (lunchSub?.start_date || primarySub.start_date)
+                    : meal === 'Dinner' ? (dinnerSub?.start_date || primarySub.start_date)
+                    : (bfastSub?.start_date || primarySub.start_date);
+        const rDateStr = typeof r.date === 'string' ? r.date.slice(0, 10) : new Date(r.date).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+        const startStr = typeof start === 'string' ? start.slice(0, 10) : new Date(start).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+        if (rDateStr >= startStr) {
+          skipsByMeal[meal] = (skipsByMeal[meal] || 0) + parseInt(r.count, 10);
+          if (rDateStr >= todayIST) {
+            remainingSkipsByMeal[meal] = (remainingSkipsByMeal[meal] || 0) + parseInt(r.count, 10);
+          }
+        }
+      }
+    }
+
+    const skipCounts = Object.entries(skipsByMeal).map(([meal_type, count]) => ({ meal_type, count }));
+    const remainingSkipCounts = Object.entries(remainingSkipsByMeal).map(([meal_type, count]) => ({ meal_type, count }));
 
     let maxEndDate = new Date(sub.end_date);
     if (sub.subscribe_breakfast) {
-      const skips = skipCounts.find(s => s.meal_type === 'Breakfast')?.count || 0;
+      const skips = skipsByMeal['Breakfast'] || 0;
       const end = addServiceDays(sub.end_date, skips);
       if (end > maxEndDate) maxEndDate = end;
     }
     if (sub.subscribe_lunch) {
-      const skips = skipCounts.find(s => s.meal_type === 'Lunch')?.count || 0;
+      const skips = skipsByMeal['Lunch'] || 0;
       const end = addServiceDays(sub.end_date, skips);
       if (end > maxEndDate) maxEndDate = end;
     }
     if (sub.subscribe_dinner) {
-      const skips = skipCounts.find(s => s.meal_type === 'Dinner')?.count || 0;
+      const skips = skipsByMeal['Dinner'] || 0;
       const end = addServiceDays(sub.end_date, skips);
       if (end > maxEndDate) maxEndDate = end;
     }
@@ -85,7 +107,13 @@ export async function GET() {
     else if (today > maxEndDate) status = 'expired';
 
     const totalServiceDays = countServiceDays(new Date(sub.start_date), new Date(sub.end_date));
-    const remainingServiceDays = serviceDaysRemaining(maxEndDate);
+    const calDaysRemaining = serviceDaysRemaining(maxEndDate);
+    const maxRemSkips = Math.max(
+      sub.subscribe_breakfast ? (remainingSkipsByMeal['Breakfast'] || 0) : 0,
+      sub.subscribe_lunch ? (remainingSkipsByMeal['Lunch'] || 0) : 0,
+      sub.subscribe_dinner ? (remainingSkipsByMeal['Dinner'] || 0) : 0
+    );
+    const remainingServiceDays = Math.max(0, calDaysRemaining - maxRemSkips);
 
     return NextResponse.json<ApiResponse>({
       success: true,
@@ -95,10 +123,11 @@ export async function GET() {
         total_service_days: totalServiceDays,
         remaining_service_days: remainingServiceDays,
         skipCounts,
+        remainingSkipCounts,
         subscriptions: allSubs,
-        lunch_sub: activeSubs.find(s => s.subscribe_lunch) || null,
-        dinner_sub: activeSubs.find(s => s.subscribe_dinner) || null,
-        breakfast_sub: activeSubs.find(s => s.subscribe_breakfast) || null,
+        lunch_sub: lunchSub,
+        dinner_sub: dinnerSub,
+        breakfast_sub: bfastSub,
       },
     });
   } catch (err) {
