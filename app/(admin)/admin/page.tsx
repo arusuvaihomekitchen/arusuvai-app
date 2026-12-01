@@ -32,6 +32,7 @@ export default function AdminTodayPage() {
   const [assignPerson, setAssignPerson] = useState('');
   const [showAssignModal, setShowAssignModal] = useState(false);
   const [skippingAll, setSkippingAll] = useState(false);
+  const [skippingSelected, setSkippingSelected] = useState(false);
   const [confirmSkipDelivery, setConfirmSkipDelivery] = useState<DailyDelivery | null>(null);
 
   const loadDeliveries = useCallback((bypassCache = false) => {
@@ -69,6 +70,29 @@ export default function AdminTodayPage() {
     invalidateCache('/api/admin/clients');
     loadDeliveries(true);
     setSkippingAll(false);
+  }
+
+  async function skipSelected() {
+    if (selected.size === 0) return;
+    if (!confirm(`Skip ${selected.size} selected ${mealTab.toLowerCase()} deliveries?`)) return;
+    setSkippingSelected(true);
+    const response = await fetch('/api/admin/skip-selected', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ delivery_ids: Array.from(selected), date, meal_type: mealTab }),
+    });
+    const json = await response.json();
+    if (json.success) {
+      const summary = json.data;
+      alert(`Bulk skip complete: ${summary.skipped} skipped, ${summary.alreadySkipped} already skipped, ${summary.unavailable} unavailable.`);
+    } else {
+      alert(json.error || 'Bulk skip failed');
+    }
+    setSelected(new Set());
+    invalidateCache('/api/admin/today');
+    invalidateCache('/api/admin/clients');
+    loadDeliveries(true);
+    setSkippingSelected(false);
   }
 
   async function approveSkip(skipId: string) {
@@ -321,7 +345,10 @@ export default function AdminTodayPage() {
           <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-primary)' }}>
             {selected.size} selected
           </span>
-          <Button size="sm" onClick={() => setShowAssignModal(true)}>Assign →</Button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            <Button size="sm" variant="ghost" onClick={skipSelected} loading={skippingSelected} style={{ color: '#B91C1C', borderColor: '#FECACA', background: '#FEF2F2' }}>🚫 Skip Selected</Button>
+            <Button size="sm" onClick={() => setShowAssignModal(true)}>Assign →</Button>
+          </div>
         </div>
       )}
 

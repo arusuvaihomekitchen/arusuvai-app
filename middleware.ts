@@ -7,6 +7,18 @@ const COOKIE_NAME = 'arusuvai_session';
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
+  // Localhost may be configured against a shared/production database.
+  // Keep all authenticated screens usable while blocking accidental writes
+  // when READ_ONLY_MODE=true is enabled in the local environment.
+  const isProtectedWrite = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)
+    && (pathname.startsWith('/api/admin') || pathname.startsWith('/api/client') || pathname.startsWith('/api/delivery'));
+  if (process.env.READ_ONLY_MODE === 'true' && isProtectedWrite) {
+    return NextResponse.json(
+      { success: false, error: 'Read-only test mode is enabled; no database changes were made.' },
+      { status: 423 }
+    );
+  }
+
   // Public routes — no protection needed
   if (
     pathname.startsWith('/login') ||
