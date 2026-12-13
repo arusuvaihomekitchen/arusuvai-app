@@ -5,8 +5,12 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Badge from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
+import WhatsAppReminderButton from '@/components/ui/WhatsAppReminderButton';
+import DietSchedulePicker, { defaultMixSchedule } from '@/components/ui/DietSchedulePicker';
+import PaymentProofModal, { type PaymentRecord } from '@/components/admin/PaymentProofModal';
 import { countServiceDays, addServiceDays } from '@/lib/dateUtils';
 import { swrFetch, invalidateCache } from '@/lib/clientCache';
+import type { DietSchedule, OnboardingRequest } from '@/types';
 
 function calculateEndDate(startDateStr: string, serviceDays: number): string {
   if (serviceDays <= 0) return startDateStr;
@@ -31,6 +35,13 @@ interface ClientRow {
   end_date?: string; sub_status?: string; sub_type?: string;
   payment_id?: string;
   payment_status?: string;
+  payment_amount?: number;
+  payment_month?: number;
+  payment_year?: number;
+  payment_method?: string;
+  payment_reference?: string;
+  payment_notes?: string;
+  proof_image?: string;
   subscribe_lunch?: boolean;
   subscribe_dinner?: boolean;
   subscribe_breakfast?: boolean;
@@ -41,6 +52,7 @@ interface ClientRow {
   lunch_rem_skips?: string;
   dinner_rem_skips?: string;
   diet_preference?: string;
+  diet_schedule?: DietSchedule;
   lunch_start?: string;
   lunch_end?: string;
   lunch_status?: string;
@@ -62,6 +74,9 @@ export default function AdminClientsPage() {
 
   const [packages, setPackages] = useState<any[]>([]);
   const [selectedPkgIds, setSelectedPkgIds] = useState<string[]>([]);
+  const [onboardingReqs, setOnboardingReqs] = useState<OnboardingRequest[]>([]);
+  const [reviewingOnb, setReviewingOnb] = useState<string | null>(null);
+  const [activePaymentModal, setActivePaymentModal] = useState<{ payment: PaymentRecord; clientName: string } | null>(null);
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
 
@@ -84,6 +99,7 @@ export default function AdminClientsPage() {
     subscribe_breakfast: false,
     subscribe_lunch: true, subscribe_dinner: true,
     diet_preference: 'Veg',
+    diet_schedule: defaultMixSchedule() as DietSchedule,
   });
 
   useEffect(() => {
@@ -186,6 +202,9 @@ export default function AdminClientsPage() {
 
   const loadClients = (bypassCache = false) => {
     setLoading(true);
+    swrFetch('/api/admin/onboarding', (json) => {
+      if (json.success) setOnboardingReqs(json.data ?? []);
+    }, { bypassCache });
     const unsub = swrFetch('/api/admin/clients', (json) => {
       setClients(json.data ?? []);
       setLoading(false);
@@ -193,16 +212,23 @@ export default function AdminClientsPage() {
     return unsub;
   };
 
-  async function togglePayment(paymentId: string, currentStatus: string) {
-    if (!paymentId) return;
-    const newStatus = currentStatus === 'paid' ? 'unpaid' : 'paid';
-    const res = await fetch(`/api/admin/payments/${paymentId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: newStatus }),
-    });
-    if (res.ok) {
-      setClients((prev) => prev.map((c: any) => c.payment_id === paymentId ? { ...c, payment_status: newStatus } : c));
+  async function handleOnboardingAction(reqId: string, action: 'approve' | 'reject') {
+    setReviewingOnb(reqId);
+    try {
+      const res = await fetch(`/api/admin/onboarding/${reqId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      const json = await res.json();
+      if (!json.success) {
+        alert(json.error || `Failed to ${action} onboarding request`);
+      }
+      invalidateCache('/api/admin/onboarding');
+      invalidateCache('/api/admin/clients');
+      loadClients(true);
+    } finally {
+      setReviewingOnb(null);
     }
   }
 
@@ -343,6 +369,7 @@ export default function AdminClientsPage() {
           delivery_note: form.delivery_note,
           ...subPayload,
           diet_preference: form.diet_preference,
+          diet_schedule: form.diet_preference === 'Mix & Match' ? form.diet_schedule : {},
         }),
       });
       const data = await res.json();
@@ -353,7 +380,8 @@ export default function AdminClientsPage() {
           sub_amount:'', sub_start:'', sub_end:'',
           subscribe_breakfast: false,
           subscribe_lunch: true, subscribe_dinner: true,
-          diet_preference: 'Veg'
+          diet_preference: 'Veg',
+          diet_schedule: defaultMixSchedule(),
         });
         invalidateCache('/api/admin/clients');
         setSelectedPkgIds([]);
@@ -412,9 +440,81 @@ export default function AdminClientsPage() {
   const activeSubCount = clients.filter((c) => c.is_active && getSubStatus(c) === 'active').length;
   const expiredSubCount = clients.filter((c) => c.is_active && (getSubStatus(c) === 'expired' || getSubStatus(c) === 'not_started')).length;
   const deactivatedCount = clients.filter((c) => !c.is_active).length;
+  const pendingOnboarding = onboardingReqs.filter((r) => r.status === 'pending');
 
   return (
     <div style={{ animation: 'fadeIn 0.3s ease' }}>
+      {pendingOnboarding.length > 0 && (
+        <div style={{
+          background: '#FFFBEB',
+          border: '1.5px solid #FCD34D',
+          borderRadius: 16,
+          padding: 16,
+          marginBottom: 18,
+        }}>
+          <div style={{ fontSize: 13, fontWeight: 800, color: '#92400E', marginBottom: 10 }}>
+            📋 Pending Customer Onboarding Requests ({pendingOnboarding.length})
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {pendingOnboarding.map((req) => (
+              <div
+                key={req.id}
+                style={{
+                  background: 'white',
+                  border: '1px solid #FDE68A',
+                  borderRadius: 12,
+                  padding: '12px 14px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 12,
+                }}
+              >
+                <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
+                  <div style={{ fontWeight: 800, fontSize: 14, color: 'var(--color-text)' }}>
+                    {req.name} · 📞 {req.phone_number}
+                  </div>
+                  <div style={{ color: 'var(--color-text-muted)' }}>
+                    📍 {[req.address_line, req.location].filter(Boolean).join(', ')} ({req.pincode})
+                  </div>
+                  <div>
+                    <strong>Meals:</strong> {(req.meal_types || []).join(', ')} · <strong>Diet:</strong> {req.diet_preference}
+                    {req.diet_preference === 'Mix & Match' && req.diet_schedule && (
+                      <span style={{ color: 'var(--color-text-muted)', marginLeft: 6 }}>
+                        ({['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+                          .map((d) => `${d.slice(0, 3)}: ${(req.diet_schedule as Record<string, string>)[d] === 'Non-Veg' ? 'NV' : 'Veg'}`)
+                          .join(', ')})
+                      </span>
+                    )}
+                  </div>
+                  {req.delivery_note && (
+                    <div style={{ fontStyle: 'italic', color: '#92400E' }}>📝 &quot;{req.delivery_note}&quot;</div>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <Button
+                    size="sm"
+                    loading={reviewingOnb === req.id}
+                    onClick={() => handleOnboardingAction(req.id, 'approve')}
+                  >
+                    ✓ Approve &amp; Activate
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={reviewingOnb === req.id}
+                    onClick={() => handleOnboardingAction(req.id, 'reject')}
+                    style={{ color: '#B91C1C', borderColor: '#FECACA' }}
+                  >
+                    ✕ Reject
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
         <div>
@@ -495,16 +595,12 @@ export default function AdminClientsPage() {
             </div>
             <div style={{ gridColumn: '1 / -1', marginTop: 8 }}>
               <label style={fieldLabel}>Diet Preference</label>
-              <div style={{ display: 'flex', gap: 12 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
-                  <input type="radio" name="diet_preference" value="Veg" checked={form.diet_preference === 'Veg'} onChange={(e) => setForm(f => ({ ...f, diet_preference: 'Veg' }))} />
-                  Veg 🟢
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
-                  <input type="radio" name="diet_preference" value="Non-Veg" checked={form.diet_preference === 'Non-Veg'} onChange={(e) => setForm(f => ({ ...f, diet_preference: 'Non-Veg' }))} />
-                  Non-Veg 🔴
-                </label>
-              </div>
+              <DietSchedulePicker
+                dietPreference={form.diet_preference}
+                dietSchedule={form.diet_schedule}
+                onChangePreference={(pref) => setForm((f) => ({ ...f, diet_preference: pref }))}
+                onChangeSchedule={(sched) => setForm((f) => ({ ...f, diet_schedule: sched }))}
+              />
             </div>
           </div>
 
@@ -803,7 +899,9 @@ export default function AdminClientsPage() {
                       <td style={tdStyle}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                           <div style={{ fontWeight: 800, color: 'var(--color-text)', fontSize: 14 }}>{c.name}</div>
-                          <span style={{ fontSize: 10 }}>{c.diet_preference === 'Non-Veg' ? '🔴' : '🟢'}</span>
+                          <span style={{ fontSize: 10 }} title={c.diet_preference || 'Veg'}>
+                            {c.diet_preference === 'Non-Veg' ? '🔴' : c.diet_preference === 'Mix & Match' ? '🟢🔴' : '🟢'}
+                          </span>
                         </div>
                         <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginTop: 2 }}>📞 {c.phone_number || '—'}</div>
                       </td>
@@ -822,7 +920,23 @@ export default function AdminClientsPage() {
                       <td style={tdStyle}>
                         {c.payment_id ? (
                           <button
-                            onClick={() => togglePayment(c.payment_id!, c.payment_status!)}
+                            type="button"
+                            onClick={() =>
+                              setActivePaymentModal({
+                                clientName: c.name,
+                                payment: {
+                                  id: c.payment_id!,
+                                  month: c.payment_month || new Date().getMonth() + 1,
+                                  year: c.payment_year || new Date().getFullYear(),
+                                  amount: c.payment_amount ?? c.sub_amount ?? 0,
+                                  status: (c.payment_status === 'paid' ? 'paid' : 'unpaid'),
+                                  payment_method: c.payment_method,
+                                  payment_reference: c.payment_reference,
+                                  payment_notes: c.payment_notes,
+                                  proof_image: c.proof_image,
+                                },
+                              })
+                            }
                             style={{
                               padding: '4px 8px',
                               borderRadius: 6,
@@ -837,7 +951,7 @@ export default function AdminClientsPage() {
                               gap: 4,
                             }}
                           >
-                            {c.payment_status === 'paid' ? 'Paid ✓' : 'Unpaid ✕'}
+                            {c.payment_status === 'paid' ? (c.proof_image ? 'Paid ✓ 📎' : 'Paid ✓') : 'Unpaid ✕'}
                           </button>
                         ) : (
                           <span style={{ fontSize: 11, color: 'var(--color-text-light)' }}>—</span>
@@ -886,23 +1000,36 @@ export default function AdminClientsPage() {
                         )}
                       </td>
                       <td style={{ ...tdStyle, textAlign: 'right' }}>
-                        <Link
-                          href={`/admin/clients/${c.id}`}
-                          style={{
-                            padding: '6px 12px',
-                            background: 'var(--color-primary-light)',
-                            color: 'var(--color-primary)',
-                            borderRadius: 8,
-                            fontWeight: 700,
-                            fontSize: 11,
-                            textDecoration: 'none',
-                            display: 'inline-block',
-                            fontFamily: 'Outfit, sans-serif',
-                            transition: 'all 0.15s ease',
-                          }}
-                        >
-                          Manage Client →
-                        </Link>
+                        <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                          <WhatsAppReminderButton
+                            phone={c.phone_number}
+                            label="Remind"
+                            reminder={{
+                              name: c.name,
+                              mealType: 'All',
+                              daysLeft: isExpired ? undefined : rem,
+                              endDate: maxEndDate ? maxEndDate.toISOString().slice(0, 10) : c.end_date,
+                              isExpired,
+                            }}
+                          />
+                          <Link
+                            href={`/admin/clients/${c.id}`}
+                            style={{
+                              padding: '6px 12px',
+                              background: 'var(--color-primary-light)',
+                              color: 'var(--color-primary)',
+                              borderRadius: 8,
+                              fontWeight: 700,
+                              fontSize: 11,
+                              textDecoration: 'none',
+                              display: 'inline-block',
+                              fontFamily: 'Outfit, sans-serif',
+                              transition: 'all 0.15s ease',
+                            }}
+                          >
+                            Manage Client →
+                          </Link>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -948,7 +1075,9 @@ export default function AdminClientsPage() {
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--color-text)' }}>{c.name}</div>
-                      <span style={{ fontSize: 10 }}>{c.diet_preference === 'Non-Veg' ? '🔴' : '🟢'}</span>
+                      <span style={{ fontSize: 10 }} title={c.diet_preference || 'Veg'}>
+                        {c.diet_preference === 'Non-Veg' ? '🔴' : c.diet_preference === 'Mix & Match' ? '🟢🔴' : '🟢'}
+                      </span>
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--color-text-light)' }}>📞 {c.phone_number || '—'}</div>
                     <div style={{ fontSize: 11, color: 'var(--color-text-light)', marginTop: 2 }}>📍 {c.location || '—'}</div>
@@ -1002,10 +1131,22 @@ export default function AdminClientsPage() {
                   </div>
                 )}
 
-                <div style={{ marginTop: 12 }}>
+                <div style={{ marginTop: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <WhatsAppReminderButton
+                    phone={c.phone_number}
+                    label="Remind"
+                    reminder={{
+                      name: c.name,
+                      mealType: 'All',
+                      daysLeft: isExpired ? undefined : rem,
+                      endDate: maxEndDate ? maxEndDate.toISOString().slice(0, 10) : c.end_date,
+                      isExpired,
+                    }}
+                  />
                   <Link
                     href={`/admin/clients/${c.id}`}
                     style={{
+                      flex: 1,
                       display: 'block',
                       textAlign: 'center',
                       padding: '8px 10px',
@@ -1033,6 +1174,17 @@ export default function AdminClientsPage() {
           No clients found.
         </div>
       )}
+
+      <PaymentProofModal
+        open={!!activePaymentModal}
+        payment={activePaymentModal?.payment || null}
+        clientName={activePaymentModal?.clientName || ''}
+        onClose={() => setActivePaymentModal(null)}
+        onSaved={() => {
+          invalidateCache('/api/admin/clients');
+          loadClients(true);
+        }}
+      />
     </div>
   );
 }

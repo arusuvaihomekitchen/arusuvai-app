@@ -3,9 +3,16 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Badge from '@/components/ui/Badge';
-import type { DailyDelivery } from '@/types';
+import type { BoxReturnStatus, DailyDelivery } from '@/types';
 
-type MealTab = 'Lunch' | 'Dinner';
+type RiderDelivery = DailyDelivery & {
+  delivery_note_client?: string;
+  skip_status?: string;
+  skip_req_id?: string;
+  selected_meal_label?: string;
+};
+
+type MealTab = 'Breakfast' | 'Lunch' | 'Dinner';
 
 function dateStr(d: Date) {
   return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -21,7 +28,8 @@ function formatDateDisplay(iso: string) {
 export default function DeliveryTodayPage() {
   const router = useRouter();
   const [date, setDate] = useState(dateStr(new Date()));
-  const [deliveries, setDeliveries] = useState<(DailyDelivery & { delivery_note_client?: string; skip_status?: string; skip_req_id?: string })[]>([]);
+  const [deliveries, setDeliveries] = useState<RiderDelivery[]>([]);
+  const [boxDrafts, setBoxDrafts] = useState<Record<string, BoxReturnStatus>>({});
   const [mealTab, setMealTab] = useState<MealTab>('Lunch');
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState<string | null>(null);
@@ -52,12 +60,28 @@ export default function DeliveryTodayPage() {
     }).catch(() => {});
   }, []);
 
-  async function markStatus(id: string, status: 'delivered' | 'not_available' | 'assigned') {
+  async function markStatus(id: string, status: 'delivered' | 'not_available' | 'assigned', currentBox?: BoxReturnStatus) {
+    setUpdating(id);
+    const boxStatus = boxDrafts[id] || currentBox || 'pending';
+    await fetch(`/api/delivery/deliveries/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        status,
+        delivery_note: status === 'not_available' ? 'Client not available at site' : undefined,
+        box_return_status: boxStatus,
+      }),
+    });
+    setUpdating(null);
+    load();
+  }
+
+  async function updateBoxOnly(id: string, box_return_status: BoxReturnStatus) {
     setUpdating(id);
     await fetch(`/api/delivery/deliveries/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status, delivery_note: status === 'not_available' ? 'Client not available at site' : undefined }),
+      body: JSON.stringify({ box_return_status }),
     });
     setUpdating(null);
     load();
@@ -73,6 +97,7 @@ export default function DeliveryTodayPage() {
   const filtered   = deliveries.filter((d) => d.meal_type === mealTab);
   const toDeliver  = filtered.filter((d) => d.status === 'assigned');
   const done       = filtered.filter((d) => ['delivered', 'not_available'].includes(d.status));
+  const bfastCount = deliveries.filter((d) => d.meal_type === 'Breakfast').length;
   const lunchCount = deliveries.filter((d) => d.meal_type === 'Lunch').length;
   const dinnerCount= deliveries.filter((d) => d.meal_type === 'Dinner').length;
   const doneCount  = filtered.filter((d) => d.status === 'delivered').length;
@@ -114,8 +139,8 @@ export default function DeliveryTodayPage() {
 
       {/* Meal tabs */}
       <div style={{ background: 'white', borderBottom: '1px solid var(--color-border)', display: 'flex', padding: '6px 8px', gap: 4 }}>
-        {(['Lunch', 'Dinner'] as MealTab[]).map((tab) => {
-          const count = tab === 'Lunch' ? lunchCount : dinnerCount;
+        {(['Breakfast', 'Lunch', 'Dinner'] as MealTab[]).map((tab) => {
+          const count = tab === 'Breakfast' ? bfastCount : tab === 'Lunch' ? lunchCount : dinnerCount;
           const active = mealTab === tab;
           return (
             <button key={tab} onClick={() => setMealTab(tab)}
@@ -127,7 +152,7 @@ export default function DeliveryTodayPage() {
                 fontSize: 13, fontWeight: active ? 700 : 600, cursor: 'pointer',
               }}
             >
-              {tab === 'Lunch' ? '🍱' : '🌙'} {tab} ({count})
+              {tab === 'Breakfast' ? '🍳' : tab === 'Lunch' ? '🍱' : '🌙'} {tab} ({count})
             </button>
           );
         })}
@@ -193,11 +218,19 @@ export default function DeliveryTodayPage() {
                           <span style={{ fontSize: 16, fontWeight: 800, color: 'var(--color-text)' }}>{d.client_name}</span>
                           <span style={{
                             fontSize: 10, fontWeight: 800, padding: '2px 6px', borderRadius: 4,
-                            background: (d.diet_override || (d as any).diet_preference) === 'Non-Veg' ? '#FEF2F2' : '#F0FDF4',
-                            color: (d.diet_override || (d as any).diet_preference) === 'Non-Veg' ? '#991B1B' : '#166534',
+                            background: (d.effective_diet || d.diet_override || d.diet_preference) === 'Non-Veg' ? '#FEF2F2' : '#F0FDF4',
+                            color: (d.effective_diet || d.diet_override || d.diet_preference) === 'Non-Veg' ? '#991B1B' : '#166534',
                             border: '1px solid var(--color-border)'
                           }}>
-                            {(d.diet_override || (d as any).diet_preference) === 'Non-Veg' ? '🔴 Non-Veg' : '🟢 Veg'}
+                            {(d.effective_diet || d.diet_override || d.diet_preference) === 'Non-Veg' ? '🔴 Non-Veg' : '🟢 Veg'}
+                          </span>
+                          <span style={{
+                            fontSize: 10, fontWeight: 700, padding: '2px 7px', borderRadius: 4,
+                            background: d.meal_choice === 'alternative' ? '#FFFBEB' : '#F9FAFB',
+                            color: d.meal_choice === 'alternative' ? '#92400E' : '#4B5563',
+                            border: `1px solid ${d.meal_choice === 'alternative' ? '#FDE68A' : '#E5E7EB'}`,
+                          }}>
+                            {d.meal_choice === 'alternative' ? `🔄 ${d.selected_meal_label || 'Alternative'}` : '🍱 Default Meal'}
                           </span>
                           {d.skip_status === 'pending' && (
                             <Badge variant="pending">Skip Pending</Badge>
@@ -232,9 +265,45 @@ export default function DeliveryTodayPage() {
                       </div>
                     )}
 
+                    {/* Box return status picker */}
+                    <div style={{ marginBottom: 10 }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 5 }}>
+                        📦 Food Box Return Status
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        {([
+                          { val: 'returned', label: '✓ Returned', bg: '#DCFCE7', color: '#166534', border: '#86EFAC' },
+                          { val: 'not_returned', label: '✕ Not Returned', bg: '#FEE2E2', color: '#991B1B', border: '#FCA5A5' },
+                          { val: 'pending', label: '⏳ Pending', bg: '#F3F4F6', color: '#374151', border: '#D1D5DB' },
+                        ] as const).map((opt) => {
+                          const selected = (boxDrafts[d.id] || d.box_return_status || 'pending') === opt.val;
+                          return (
+                            <button
+                              key={opt.val}
+                              type="button"
+                              onClick={() => setBoxDrafts((prev) => ({ ...prev, [d.id]: opt.val }))}
+                              style={{
+                                flex: 1,
+                                padding: '6px 8px',
+                                borderRadius: 8,
+                                fontSize: 11,
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                border: selected ? `1.5px solid ${opt.border}` : '1px solid var(--color-border)',
+                                background: selected ? opt.bg : 'white',
+                                color: selected ? opt.color : 'var(--color-text-muted)',
+                              }}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <div style={{ display: 'flex', gap: 8 }}>
                       <button
-                        onClick={() => markStatus(d.id, 'delivered')}
+                        onClick={() => markStatus(d.id, 'delivered', d.box_return_status)}
                         disabled={updating === d.id}
                         style={{
                           flex: 2, padding: '11px',
@@ -246,7 +315,7 @@ export default function DeliveryTodayPage() {
                         {updating === d.id ? '…' : '✓ Delivered'}
                       </button>
                       <button
-                        onClick={() => markStatus(d.id, 'not_available')}
+                        onClick={() => markStatus(d.id, 'not_available', d.box_return_status)}
                         disabled={updating === d.id}
                         style={{
                           flex: 1, padding: '11px',
@@ -280,11 +349,32 @@ export default function DeliveryTodayPage() {
                     display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                   }}>
                     <div>
-                      <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text)' }}>{d.client_name}</div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text)' }}>
+                        {d.client_name} · <span style={{ fontSize: 11, fontWeight: 600 }}>{d.meal_choice === 'alternative' ? `🔄 ${d.selected_meal_label || 'Alternative'}` : '🍱 Default'}</span>
+                      </div>
                       <div style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>📍 {d.location}</div>
                     </div>
-                    <div style={{ textAlign: 'right' }}>
+                    <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <select
+                          aria-label={`Box status for ${d.client_name}`}
+                          value={d.box_return_status || 'pending'}
+                          disabled={updating === d.id}
+                          onChange={(e) => updateBoxOnly(d.id, e.target.value as BoxReturnStatus)}
+                          style={{
+                            padding: '3px 7px',
+                            borderRadius: 7,
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            border: `1px solid ${d.box_return_status === 'returned' ? '#86EFAC' : d.box_return_status === 'not_returned' ? '#FCA5A5' : '#D1D5DB'}`,
+                            background: d.box_return_status === 'returned' ? '#DCFCE7' : d.box_return_status === 'not_returned' ? '#FEE2E2' : 'white',
+                            color: d.box_return_status === 'returned' ? '#166534' : d.box_return_status === 'not_returned' ? '#991B1B' : '#374151',
+                          }}
+                        >
+                          <option value="pending">📦 Pending</option>
+                          <option value="returned">📦 Returned</option>
+                          <option value="not_returned">⚠️ Not Returned</option>
+                        </select>
                         <span style={{
                           background: d.status === 'delivered' ? '#22C55E' : 'var(--color-accent)',
                           color: 'white',

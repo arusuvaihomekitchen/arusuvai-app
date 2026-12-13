@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
 
 interface SubscriptionPlan {
   id: string;
@@ -133,10 +134,8 @@ export default function PricingCard({ plan, featured = false }: PricingCardProps
       </ul>
 
       {/* CTA */}
-      <a
-        href={whatsappUrl}
-        target="_blank"
-        rel="noopener noreferrer"
+      <Link
+        href={`/onboard?package=${encodeURIComponent(plan.id)}`}
         style={{
           display: 'block', width: '100%', padding: '13px',
           background: featured ? meta.color : '#fff',
@@ -147,20 +146,25 @@ export default function PricingCard({ plan, featured = false }: PricingCardProps
           boxSizing: 'border-box',
           transition: 'background 0.15s, color 0.15s',
         }}
-        onMouseEnter={e => {
-          if (!featured) {
-            e.currentTarget.style.background = meta.bg;
-          } else {
-            e.currentTarget.style.opacity = '0.9';
-          }
-        }}
-        onMouseLeave={e => {
-          e.currentTarget.style.background = featured ? meta.color : '#fff';
-          e.currentTarget.style.opacity = '1';
-        }}
       >
         Choose Plan →
-      </a>
+      </Link>
+      {plan.whatsapp_number && (
+        <a
+          href={whatsappUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{
+            marginTop: 10,
+            fontSize: 11.5,
+            fontWeight: 700,
+            color: '#5C6E5C',
+            textDecoration: 'none',
+          }}
+        >
+          💬 Or inquire on WhatsApp
+        </a>
+      )}
     </div>
   );
 }

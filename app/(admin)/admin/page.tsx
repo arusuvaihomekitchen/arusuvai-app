@@ -6,7 +6,16 @@ import Button from '@/components/ui/Button';
 import Modal from '@/components/ui/Modal';
 import CustomDropdown from '@/components/ui/CustomDropdown';
 import CustomConfirmModal from '@/components/ui/CustomConfirmModal';
-import type { DailyDelivery } from '@/types';
+import type { BoxReturnStatus, DailyDelivery, MealChoice } from '@/types';
+
+type TodayRow = DailyDelivery & {
+  skip_req_id?: string;
+  skip_status?: string;
+  effective_diet?: 'Veg' | 'Non-Veg' | string;
+  has_alternative?: boolean;
+  alt_title?: string;
+  selected_meal_label?: string;
+};
 import { swrFetch, invalidateCache } from '@/lib/clientCache';
 
 function dateStr(d: Date) {
@@ -24,7 +33,7 @@ type MealTab = 'Breakfast' | 'Lunch' | 'Dinner';
 
 export default function AdminTodayPage() {
   const [date, setDate] = useState(dateStr(new Date()));
-  const [deliveries, setDeliveries] = useState<(DailyDelivery & { skip_req_id?: string; skip_status?: string })[]>([]);
+  const [deliveries, setDeliveries] = useState<TodayRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [mealTab, setMealTab] = useState<MealTab>('Lunch');
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -152,15 +161,37 @@ export default function AdminTodayPage() {
     loadDeliveries(true);
   }
 
-  const [listFilter, setListFilter] = useState<'all' | 'unassigned' | 'assigned' | 'delivered' | 'skipped' | 'pending_skips'>('all');
+  const [listFilter, setListFilter] = useState<'all' | 'unassigned' | 'assigned' | 'delivered' | 'skipped' | 'pending_skips' | 'unreturned_boxes'>('all');
   const [filterPerson, setFilterPerson] = useState<string>('all');
   const [dietFilter, setDietFilter] = useState<string>('all');
 
+  async function overrideMealChoice(deliveryId: string, mealChoice: MealChoice) {
+    await fetch(`/api/admin/deliveries/${deliveryId}/meal-choice`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ meal_choice: mealChoice }),
+    });
+    invalidateCache('/api/admin/today');
+    loadDeliveries(true);
+  }
+
+  async function updateBoxReturnStatus(deliveryId: string, boxReturnStatus: BoxReturnStatus) {
+    await fetch(`/api/admin/deliveries/${deliveryId}/box-return`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ box_return_status: boxReturnStatus }),
+    });
+    invalidateCache('/api/admin/today');
+    loadDeliveries(true);
+  }
+
   const baseFiltered = deliveries.filter((d) => d.meal_type === mealTab);
+
+  const getRowDiet = (d: TodayRow) => d.effective_diet || d.diet_override || (d.diet_preference === 'Non-Veg' ? 'Non-Veg' : 'Veg');
 
   const dietFiltered = dietFilter === 'all'
     ? baseFiltered
-    : baseFiltered.filter(d => (d.diet_override || d.diet_preference || 'Veg') === dietFilter);
+    : baseFiltered.filter(d => getRowDiet(d) === dietFilter);
 
   const filtered = filterPerson === 'all' 
     ? dietFiltered 
@@ -168,22 +199,24 @@ export default function AdminTodayPage() {
 
   const toDeliver = filtered.filter((d) => ['pending', 'assigned'].includes(d.status));
   const completedRows = filtered.filter((d) => ['delivered', 'not_available', 'skipped'].includes(d.status));
+  const unreturnedBoxes = filtered.filter((d) => d.box_return_status === 'not_returned');
   
   let displayCompletedRows = completedRows;
   if (listFilter === 'delivered') displayCompletedRows = completedRows.filter(d => d.status === 'delivered');
   if (listFilter === 'skipped') displayCompletedRows = completedRows.filter(d => d.status === 'skipped');
+  if (listFilter === 'unreturned_boxes') displayCompletedRows = completedRows.filter(d => d.box_return_status === 'not_returned');
 
   const pendingSkips = filtered.filter((d) => d.skip_req_id && d.skip_status === 'pending').length;
 
   const pendingDeliveries = filtered.filter((d) => d.status === 'pending');
   const assignedDeliveries = filtered.filter((d) => d.status === 'assigned');
 
-  const groupDeliveries = (arr: DailyDelivery[]) => arr.reduce((acc, d) => {
+  const groupDeliveries = (arr: TodayRow[]) => arr.reduce((acc, d) => {
     const loc = d.pincode || d.location || 'Unknown Pincode/Location';
     if (!acc[loc]) acc[loc] = [];
     acc[loc].push(d);
     return acc;
-  }, {} as Record<string, DailyDelivery[]>);
+  }, {} as Record<string, TodayRow[]>);
 
   const groupedPending = groupDeliveries(pendingDeliveries);
   const groupedAssigned = groupDeliveries(assignedDeliveries);
@@ -270,7 +303,8 @@ export default function AdminTodayPage() {
               { id: 'assigned', name: `Assigned (${assignedDeliveries.length})` },
               { id: 'delivered', name: `Delivered (${completedRows.filter((d) => d.status === 'delivered').length})` },
               { id: 'skipped', name: `Skipped (${completedRows.filter((d) => d.status === 'skipped').length})` },
-              ...(pendingSkips > 0 ? [{ id: 'pending_skips', name: `Pending Skips (${pendingSkips})` }] : [])
+              ...(pendingSkips > 0 ? [{ id: 'pending_skips', name: `Pending Skips (${pendingSkips})` }] : []),
+              ...(unreturnedBoxes.length > 0 ? [{ id: 'unreturned_boxes', name: `Unreturned Boxes (${unreturnedBoxes.length})` }] : [])
             ]}
           />
         </div>
@@ -304,6 +338,25 @@ export default function AdminTodayPage() {
         </div>
         
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 19 }}>
+          <a
+            href={`/api/admin/today/export?date=${date}`}
+            download
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '7px 14px',
+              borderRadius: 10,
+              fontSize: 12,
+              fontWeight: 700,
+              textDecoration: 'none',
+              background: '#EFF6FF',
+              color: '#1D4ED8',
+              border: '1.5px solid #BFDBFE',
+            }}
+          >
+            📊 Export Excel
+          </a>
           <Button size="sm" variant="ghost" onClick={skipAll} loading={skippingAll} style={{ color: '#DC2626', borderColor: '#FECACA', background: '#FEF2F2' }}>
             🚫 Skip All (Holiday)
           </Button>
@@ -333,6 +386,41 @@ export default function AdminTodayPage() {
           );
         })}
       </div>
+
+      {unreturnedBoxes.length > 0 && (
+        <div style={{
+          background: '#FEF2F2',
+          border: '1px solid #FECACA',
+          borderRadius: 12,
+          padding: '10px 14px',
+          marginBottom: 12,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+          flexWrap: 'wrap',
+        }}>
+          <span style={{ fontSize: 12.5, fontWeight: 700, color: '#991B1B' }}>
+            📦 {unreturnedBoxes.length} unreturned food {unreturnedBoxes.length === 1 ? 'box' : 'boxes'} in {mealTab}
+          </span>
+          <button
+            type="button"
+            onClick={() => setListFilter(listFilter === 'unreturned_boxes' ? 'all' : 'unreturned_boxes')}
+            style={{
+              padding: '4px 10px',
+              borderRadius: 8,
+              border: '1px solid #FCA5A5',
+              background: 'white',
+              color: '#991B1B',
+              fontSize: 11.5,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            {listFilter === 'unreturned_boxes' ? 'Show All' : 'Filter Unreturned'}
+          </button>
+        </div>
+      )}
 
       {/* Bulk assign bar */}
       {selected.size > 0 && (
@@ -403,6 +491,7 @@ export default function AdminTodayPage() {
                               onApproveSkip={() => d.skip_req_id && approveSkip(d.skip_req_id)}
                               onRejectSkip={() => d.skip_req_id && rejectSkip(d.skip_req_id)}
                               onAdminSkip={() => setConfirmSkipDelivery(d)}
+                              onOverrideMeal={(choice) => overrideMealChoice(d.id, choice)}
                               onRefresh={() => {
                                 invalidateCache('/api/admin/today');
                                 loadDeliveries(true);
@@ -419,13 +508,18 @@ export default function AdminTodayPage() {
           )}
 
           {/* Completed */}
-          {['all', 'delivered', 'skipped'].includes(listFilter) && displayCompletedRows.length > 0 && (
+          {['all', 'delivered', 'skipped', 'unreturned_boxes'].includes(listFilter) && displayCompletedRows.length > 0 && (
             <div>
               <h3 style={{ ...sectionHeader, color: 'var(--color-primary)' }}>
-                {listFilter === 'skipped' ? '⏭️ Skipped' : '✅ Completed'} — {displayCompletedRows.length}
+                {listFilter === 'skipped' ? '⏭️ Skipped' : listFilter === 'unreturned_boxes' ? '📦 Unreturned Boxes' : '✅ Completed'} — {displayCompletedRows.length}
               </h3>
               {displayCompletedRows.map((d) => (
-                <CompletedRow key={d.id} delivery={d} onRestore={() => restoreDelivery(d)} />
+                <CompletedRow
+                  key={d.id}
+                  delivery={d}
+                  onRestore={() => restoreDelivery(d)}
+                  onUpdateBoxReturn={(status) => updateBoxReturnStatus(d.id, status)}
+                />
               ))}
             </div>
           )}
@@ -525,18 +619,20 @@ export default function AdminTodayPage() {
 
 function DeliveryRow({
   delivery: d, selected, onToggle,
-  onApproveSkip, onRejectSkip, onAdminSkip, onRefresh,
+  onApproveSkip, onRejectSkip, onAdminSkip, onOverrideMeal, onRefresh,
 }: {
-  delivery: DailyDelivery & { skip_req_id?: string; skip_status?: string };
+  delivery: TodayRow;
   selected: boolean;
   onToggle: () => void;
   onApproveSkip: () => void;
   onRejectSkip: () => void;
   onAdminSkip: () => void;
+  onOverrideMeal: (choice: MealChoice) => void;
   onRefresh: () => void;
 }) {
   const [isRevoking, setIsRevoking] = React.useState(false);
   const hasPendingSkip = !!d.skip_req_id && d.skip_status === 'pending';
+  const rowDiet = d.effective_diet || d.diet_override || (d.diet_preference === 'Non-Veg' ? 'Non-Veg' : 'Veg');
 
   return (
     <div style={{
@@ -554,16 +650,25 @@ function DeliveryRow({
         />
         <div style={{ flex: 1 }}>
           <div className="mobile-stack" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
-            <div className="mobile-stack" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div className="mobile-stack" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 14, fontWeight: 800, color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 6 }}>
                 {d.client_name}
                 <span style={{
                   fontSize: 10, fontWeight: 800, padding: '2px 6px', borderRadius: 4,
                   border: '1px solid var(--color-border)',
-                  background: (d.diet_override || d.diet_preference) === 'Non-Veg' ? '#FEF2F2' : '#F0FDF4',
-                  color: (d.diet_override || d.diet_preference) === 'Non-Veg' ? '#991B1B' : '#166534'
+                  background: rowDiet === 'Non-Veg' ? '#FEF2F2' : '#F0FDF4',
+                  color: rowDiet === 'Non-Veg' ? '#991B1B' : '#166534'
                 }}>
-                  {(d.diet_override || d.diet_preference) === 'Non-Veg' ? '🔴 Non-Veg' : '🟢 Veg'}
+                  {rowDiet === 'Non-Veg' ? '🔴 Non-Veg' : '🟢 Veg'}
+                </span>
+                <span style={{
+                  fontSize: 10, fontWeight: 700, padding: '2px 7px', borderRadius: 4,
+                  border: `1px solid ${d.meal_choice === 'alternative' ? '#FDE68A' : '#E5E7EB'}`,
+                  background: d.meal_choice === 'alternative' ? '#FFFBEB' : '#F9FAFB',
+                  color: d.meal_choice === 'alternative' ? '#92400E' : '#4B5563',
+                }}>
+                  {d.meal_choice === 'alternative' ? `🔄 ${d.alt_title || 'Alternative'}` : '🍱 Default Meal'}
+                  {d.meal_choice_overridden_by_admin ? ' (Override)' : ''}
                 </span>
               </span>
               <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>📞 {d.phone_number}</span>
@@ -615,6 +720,24 @@ function DeliveryRow({
             {!hasPendingSkip && (
               <button onClick={onAdminSkip} style={ghostSmStyle}>Skip for user</button>
             )}
+            {d.has_alternative && (
+              <button
+                type="button"
+                onClick={() => onOverrideMeal(d.meal_choice === 'alternative' ? 'default' : 'alternative')}
+                style={{
+                  padding: '5px 10px',
+                  background: '#FFFBEB',
+                  color: '#92400E',
+                  border: '1px solid #FDE68A',
+                  borderRadius: 8,
+                  fontWeight: 700,
+                  fontSize: 11,
+                  cursor: 'pointer',
+                }}
+              >
+                {d.meal_choice === 'alternative' ? '↺ Switch to Default (Override)' : `⇄ Switch to ${d.alt_title || 'Alternative'} (Override)`}
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -622,21 +745,42 @@ function DeliveryRow({
   );
 }
 
-function CompletedRow({ delivery: d, onRestore }: { delivery: DailyDelivery; onRestore?: () => void }) {
+function CompletedRow({
+  delivery: d,
+  onRestore,
+  onUpdateBoxReturn,
+}: {
+  delivery: TodayRow;
+  onRestore?: () => void;
+  onUpdateBoxReturn?: (status: BoxReturnStatus) => void;
+}) {
   const isNA = d.status === 'not_available';
   const isSkipped = d.status === 'skipped';
+  const rowDiet = d.effective_diet || d.diet_override || (d.diet_preference === 'Non-Veg' ? 'Non-Veg' : 'Veg');
+  const boxStatus = d.box_return_status || 'pending';
+
   return (
     <div style={{
       background: isNA ? '#FFF7ED' : isSkipped ? '#F9FAFB' : '#F0FDF4',
-      border: `1px solid ${isNA ? '#FED7AA' : isSkipped ? '#E5E7EB' : '#BBF7D0'}`,
+      border: `1px solid ${boxStatus === 'not_returned' ? '#FCA5A5' : isNA ? '#FED7AA' : isSkipped ? '#E5E7EB' : '#BBF7D0'}`,
       borderRadius: 14, padding: '11px 14px', marginBottom: 6,
-      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-      opacity: 0.9,
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10,
+      opacity: 0.95,
     }}>
       <div>
-        <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+        <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text)', display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
           {d.client_name}
-          <span style={{ fontSize: 9 }}>{(d.diet_override || d.diet_preference) === 'Non-Veg' ? '🔴' : '🟢'}</span>
+          <span style={{ fontSize: 9 }}>{rowDiet === 'Non-Veg' ? '🔴' : '🟢'}</span>
+          {!isSkipped && (
+            <span style={{
+              fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 5,
+              background: d.meal_choice === 'alternative' ? '#FFFBEB' : '#F3F4F6',
+              color: d.meal_choice === 'alternative' ? '#92400E' : '#4B5563',
+              border: '1px solid #E5E7EB',
+            }}>
+              {d.meal_choice === 'alternative' ? `🔄 ${d.alt_title || 'Alternative'}` : '🍱 Default'}
+            </span>
+          )}
         </span>
         <span style={{ fontSize: 11, color: 'var(--color-text-muted)', marginLeft: 8 }}>📍 {d.location || ''} {d.pincode ? `(${d.pincode})` : ''}</span>
         {d.gmap_link && (
@@ -645,7 +789,28 @@ function CompletedRow({ delivery: d, onRestore }: { delivery: DailyDelivery; onR
           </a>
         )}
       </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        {!isSkipped && onUpdateBoxReturn && (
+          <select
+            aria-label={`Box return status for ${d.client_name}`}
+            value={boxStatus}
+            onChange={(e) => onUpdateBoxReturn(e.target.value as BoxReturnStatus)}
+            style={{
+              padding: '4px 8px',
+              borderRadius: 8,
+              fontSize: 11,
+              fontWeight: 700,
+              cursor: 'pointer',
+              border: `1.5px solid ${boxStatus === 'returned' ? '#86EFAC' : boxStatus === 'not_returned' ? '#FCA5A5' : '#D1D5DB'}`,
+              background: boxStatus === 'returned' ? '#DCFCE7' : boxStatus === 'not_returned' ? '#FEE2E2' : 'white',
+              color: boxStatus === 'returned' ? '#166534' : boxStatus === 'not_returned' ? '#991B1B' : '#374151',
+            }}
+          >
+            <option value="pending">📦 Box: Pending</option>
+            <option value="returned">📦 Box: Returned</option>
+            <option value="not_returned">⚠️ Box: Not Returned</option>
+          </select>
+        )}
         <div style={{ textAlign: 'right' }}>
           <Badge variant={d.status === 'delivered' ? 'delivered' : d.status === 'not_available' ? 'not_available' : 'skipped'}>
             {d.status === 'delivered' ? '✓ Delivered' : d.status === 'not_available' ? 'Not Available' : 'Skipped'}

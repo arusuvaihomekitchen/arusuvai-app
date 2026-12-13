@@ -4,14 +4,16 @@ import React, { useEffect, useState } from 'react';
 import Button from '@/components/ui/Button';
 import { swrFetch, invalidateCache } from '@/lib/clientCache';
 
-interface Fare { location: string; charge: number; }
+interface Fare { location: string; charge: number; pincode?: string | null; }
 
 export default function AdminPricingPage() {
   const [fares, setFares] = useState<Fare[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<string | null>(null);
   const [editVal, setEditVal] = useState('');
+  const [editPin, setEditPin] = useState('');
   const [newLoc, setNewLoc] = useState('');
+  const [newPin, setNewPin] = useState('');
   const [newCharge, setNewCharge] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -29,12 +31,12 @@ export default function AdminPricingPage() {
     return unsub;
   }, []);
 
-  async function save(location: string, charge: string) {
+  async function save(location: string, charge: string, pincode: string) {
     setSaving(true);
     await fetch('/api/admin/pricing', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ location, charge: parseFloat(charge) }),
+      body: JSON.stringify({ location, charge: parseFloat(charge), pincode }),
     });
     invalidateCache('/api/admin/pricing');
     setEditing(null);
@@ -48,10 +50,10 @@ export default function AdminPricingPage() {
     await fetch('/api/admin/pricing', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ location: newLoc.trim(), charge: parseFloat(newCharge) }),
+      body: JSON.stringify({ location: newLoc.trim(), charge: parseFloat(newCharge), pincode: newPin.trim() || null }),
     });
     invalidateCache('/api/admin/pricing');
-    setNewLoc(''); setNewCharge('');
+    setNewLoc(''); setNewPin(''); setNewCharge('');
     setSaving(false);
     load(true);
   }
@@ -82,11 +84,26 @@ export default function AdminPricingPage() {
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{ fontSize: 16 }}>📍</span>
-                  <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text)' }}>{f.location}</span>
+                  <div>
+                    <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text)' }}>{f.location}</span>
+                    {f.pincode && (
+                      <span style={{ fontSize: 11, color: 'var(--color-text-muted)', marginLeft: 6 }}>({f.pincode})</span>
+                    )}
+                  </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   {editing === f.location ? (
                     <>
+                      <input
+                        placeholder="PIN"
+                        value={editPin}
+                        onChange={(e) => setEditPin(e.target.value)}
+                        style={{
+                          width: 85, padding: '6px 8px',
+                          border: '1.5px solid #A8D4A8', borderRadius: 8,
+                          fontSize: 12, fontWeight: 600, textAlign: 'center',
+                        }}
+                      />
                       <span style={{ fontSize: 12, color: 'var(--color-text-muted)', fontWeight: 600 }}>₹</span>
                       <input
                         type="number"
@@ -100,7 +117,7 @@ export default function AdminPricingPage() {
                         autoFocus
                       />
                       <button
-                        onClick={() => save(f.location, editVal)}
+                        onClick={() => save(f.location, editVal, editPin)}
                         style={saveBtnStyle}
                         disabled={saving}
                       >
@@ -112,7 +129,7 @@ export default function AdminPricingPage() {
                     <>
                       <span style={{ fontSize: 14, fontWeight: 800, color: 'var(--color-text)' }}>₹{Number(f.charge).toFixed(2)}</span>
                       <button
-                        onClick={() => { setEditing(f.location); setEditVal(String(f.charge)); }}
+                        onClick={() => { setEditing(f.location); setEditVal(String(f.charge)); setEditPin(f.pincode || ''); }}
                         style={editBtnStyle}
                       >
                         Edit
@@ -134,19 +151,25 @@ export default function AdminPricingPage() {
               <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-text-light)', textTransform: 'uppercase', marginBottom: 8 }}>
                 Add New Location
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <input
                   placeholder="Area name"
                   value={newLoc}
                   onChange={(e) => setNewLoc(e.target.value)}
-                  style={{ flex: 2, padding: '9px 12px', border: '1.5px solid var(--color-border)', borderRadius: 10, fontSize: 12 }}
+                  style={{ flex: 2, minWidth: 140, padding: '9px 12px', border: '1.5px solid var(--color-border)', borderRadius: 10, fontSize: 12 }}
+                />
+                <input
+                  placeholder="Pincode (e.g. 600093)"
+                  value={newPin}
+                  onChange={(e) => setNewPin(e.target.value)}
+                  style={{ flex: 1, minWidth: 110, padding: '9px 12px', border: '1.5px solid var(--color-border)', borderRadius: 10, fontSize: 12 }}
                 />
                 <input
                   type="number"
                   placeholder="₹ charge"
                   value={newCharge}
                   onChange={(e) => setNewCharge(e.target.value)}
-                  style={{ flex: 1, padding: '9px 12px', border: '1.5px solid var(--color-border)', borderRadius: 10, fontSize: 12 }}
+                  style={{ flex: 1, minWidth: 85, padding: '9px 12px', border: '1.5px solid var(--color-border)', borderRadius: 10, fontSize: 12 }}
                 />
                 <Button size="sm" loading={saving} onClick={addNew}>Add</Button>
               </div>

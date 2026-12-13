@@ -8,6 +8,11 @@ export type SkipStatus = 'pending' | 'approved' | 'rejected';
 export type DeliveryStatus = 'pending' | 'assigned' | 'delivered' | 'not_available' | 'skipped' | 'pending_skip';
 export type SubscriptionStatus = 'active' | 'expired' | 'cancelled' | 'not_started';
 export type PaymentStatus = 'paid' | 'unpaid';
+export type DietPreference = 'Veg' | 'Non-Veg' | 'Mix & Match';
+export type WeekdayName = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday';
+export type DietSchedule = Partial<Record<WeekdayName, 'Veg' | 'Non-Veg'>>;
+export type MealChoice = 'default' | 'alternative';
+export type BoxReturnStatus = 'pending' | 'returned' | 'not_returned';
 
 export interface User {
   id: string;
@@ -17,7 +22,8 @@ export interface User {
   location?: string;
   pincode?: string;
   gmap_link?: string;
-  diet_preference?: string;
+  diet_preference?: DietPreference | string;
+  diet_schedule?: DietSchedule;
   delivery_note: string;
   is_active: boolean;
   created_at: string;
@@ -84,6 +90,8 @@ export interface DailyDelivery {
   pincode?: string;
   gmap_link?: string;
   diet_preference?: string;
+  diet_schedule?: DietSchedule;
+  effective_diet?: 'Veg' | 'Non-Veg' | string;
   delivery_note_client?: string;
   delivery_person_id: string | null;
   delivery_person_name?: string;
@@ -96,12 +104,39 @@ export interface DailyDelivery {
   assigned_at: string | null;
   delivered_at: string | null;
   delivery_note: string;
-  diet_override?: string;
+  diet_override?: string | null;
+  meal_choice?: MealChoice;
+  meal_choice_overridden_by_admin?: boolean;
+  box_return_status?: BoxReturnStatus;
+  box_return_updated_at?: string | null;
 }
 
 export interface LocationFare {
   location: string;
   charge: number;
+  pincode?: string | null;
+}
+
+export interface OnboardingRequest {
+  id: string;
+  name: string;
+  phone_number: string;
+  location: string;
+  pincode: string;
+  address_line?: string | null;
+  gmap_link?: string | null;
+  delivery_note?: string | null;
+  diet_preference: DietPreference | string;
+  diet_schedule: DietSchedule;
+  meal_types: MealType[];
+  package_id?: string | null;
+  package_name?: string | null;
+  estimated_amount?: number | null;
+  delivery_charge?: number | null;
+  preferred_start_date?: string | null;
+  status: 'pending' | 'approved' | 'rejected';
+  created_user_id?: string | null;
+  created_at: string;
 }
 
 export interface Payment {
@@ -121,8 +156,6 @@ export interface SessionUser {
   name: string;
   role: Role;
   location: string;
-  pincode?: string;
-  gmap_link?: string;
 }
 
 export interface ApiResponse<T = unknown> {

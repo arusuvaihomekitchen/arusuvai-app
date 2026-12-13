@@ -11,7 +11,7 @@ export async function GET(req: NextRequest) {
     }
 
     const result = await pool.query(
-      `SELECT id, menu_type, day_of_week, meal_type, items, updated_at
+      `SELECT id, menu_type, day_of_week, meal_type, items, alt_title, alt_items, is_veg_override, updated_at
        FROM weekly_menu
        WHERE menu_type = $1
        ORDER BY

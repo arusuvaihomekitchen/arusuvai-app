@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   description: 'Choose your Arusuvai meal subscription. Veg Lunch, Non-Veg Lunch, and Dinner packages. Fresh homemade meals delivered daily.',
 };
 
-export const revalidate = 60;
+export const dynamic = 'force-dynamic';
 
 interface Plan {
   id: string;
@@ -195,6 +195,15 @@ export default async function SubscriptionPage() {
             <p className="sp-sub">
               Choose a plan that fits you. Fresh home-cooked meals at your doorstep, Monday to Saturday — no fuss, no preservatives.
             </p>
+            <div style={{ marginTop: 22 }}>
+              <Link href="/onboard" style={{
+                display: 'inline-flex', alignItems: 'center', gap: 8,
+                padding: '12px 24px', background: '#2C5E2E', color: '#fff',
+                borderRadius: 10, fontSize: 13.5, fontWeight: 800, textDecoration: 'none',
+              }}>
+                Start Meal Onboarding →
+              </Link>
+            </div>
           </div>
           <div className="sp-hero-right">
             <img src="/images/Subscription Packages Page Jute Bag Banner.png" alt="Arusuvai jute bag and tiffin carrier" />
@@ -216,8 +225,15 @@ export default async function SubscriptionPage() {
                 ))}
               </div>
             ) : (
-              <div style={{ textAlign: 'center', padding: '60px 20px', color: '#5C6E5C' }}>
-                <p style={{ fontSize: 15 }}>Plans are being updated. Please contact us on WhatsApp for current pricing.</p>
+              <div style={{ textAlign: 'center', padding: '48px 20px', color: '#5C6E5C' }}>
+                <p style={{ fontSize: 15, marginBottom: 16 }}>Ready to start? Submit your delivery location, food preference, and Veg/Non-Veg days online.</p>
+                <Link href="/onboard" style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 8,
+                  padding: '12px 24px', background: '#2C5E2E', color: '#fff',
+                  borderRadius: 10, fontSize: 13.5, fontWeight: 800, textDecoration: 'none',
+                }}>
+                  Start Onboarding Form →
+                </Link>
               </div>
             )}
           </div>

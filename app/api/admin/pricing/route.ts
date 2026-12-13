@@ -5,7 +5,7 @@ import type { ApiResponse } from '@/types';
 export async function GET() {
   try {
     const result = await pool.query(
-      `SELECT * FROM location_fares ORDER BY location`
+      `SELECT location, charge, pincode, effective_from FROM location_fares ORDER BY location`
     );
     return NextResponse.json<ApiResponse>({ success: true, data: result.rows });
   } catch (err) {
@@ -16,18 +16,18 @@ export async function GET() {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { location, charge } = await req.json();
+    const { location, charge, pincode } = await req.json();
 
     if (!location || charge == null) {
       return NextResponse.json<ApiResponse>({ success: false, error: 'location and charge are required' }, { status: 400 });
     }
 
     const result = await pool.query(
-      `INSERT INTO location_fares (location, charge, effective_from)
-       VALUES ($1, $2, CURRENT_DATE)
-       ON CONFLICT (location) DO UPDATE SET charge = $2, effective_from = CURRENT_DATE
+      `INSERT INTO location_fares (location, charge, pincode, effective_from)
+       VALUES ($1, $2, $3, CURRENT_DATE)
+       ON CONFLICT (location) DO UPDATE SET charge = $2, pincode = COALESCE($3, location_fares.pincode), effective_from = CURRENT_DATE
        RETURNING *`,
-      [location, charge]
+      [location.trim(), charge, pincode ? String(pincode).trim() : null]
     );
 
     return NextResponse.json<ApiResponse>({ success: true, data: result.rows[0] });

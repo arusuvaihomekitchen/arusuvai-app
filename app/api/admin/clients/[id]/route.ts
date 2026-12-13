@@ -19,7 +19,7 @@ export async function GET(
 
     // Fetch user
     const userRes = await pool.query(
-      `SELECT id, name, phone_number, location, pincode, gmap_link, delivery_note, diet_preference, is_active, created_at FROM users WHERE id = $1 AND role = 'client'`,
+      `SELECT id, name, phone_number, location, pincode, gmap_link, delivery_note, diet_preference, diet_schedule, is_active, created_at FROM users WHERE id = $1 AND role = 'client'`,
       [id]
     );
 
@@ -75,16 +75,22 @@ export async function GET(
       [id]
     );
 
-    // Fetch delivery history
-    const deliveriesRes = await pool.query(
-      `SELECT d.*, u.name as delivery_person_name
-       FROM daily_deliveries d
-       LEFT JOIN users u ON d.delivery_person_id = u.id
-       WHERE d.client_id = $1
-       ORDER BY d.date DESC, d.meal_type DESC
-       LIMIT 15`,
-      [id]
-    );
+    // Fetch delivery history & payments
+    const [deliveriesRes, paymentsRes] = await Promise.all([
+      pool.query(
+        `SELECT d.*, u.name as delivery_person_name
+         FROM daily_deliveries d
+         LEFT JOIN users u ON d.delivery_person_id = u.id
+         WHERE d.client_id = $1
+         ORDER BY d.date DESC, d.meal_type DESC
+         LIMIT 15`,
+        [id]
+      ),
+      pool.query(
+        `SELECT * FROM payments WHERE client_id = $1 ORDER BY year DESC, month DESC`,
+        [id]
+      ),
+    ]);
 
     return NextResponse.json<ApiResponse>({
       success: true,
@@ -99,6 +105,7 @@ export async function GET(
         skipCounts,
         remainingSkipCounts,
         deliveries: deliveriesRes.rows,
+        payments: paymentsRes.rows,
       },
     });
   } catch (err) {
@@ -119,7 +126,7 @@ export async function PATCH(
 
     const { id } = await params;
     const body = await req.json();
-    const { name, phone_number, location, pincode, gmap_link, password, delivery_note, diet_preference, is_active, sub_amount, start_date, end_date, sub_status, subscribe_lunch, subscribe_dinner, subscribe_breakfast } = body;
+    const { name, phone_number, location, pincode, gmap_link, password, delivery_note, diet_preference, diet_schedule, is_active, sub_amount, start_date, end_date, sub_status, subscribe_lunch, subscribe_dinner, subscribe_breakfast } = body;
     if (pincode !== undefined && !pincode.trim()) {
       return NextResponse.json<ApiResponse>({ success: false, error: 'Pincode is required' }, { status: 400 });
     }
@@ -162,6 +169,10 @@ export async function PATCH(
       if (diet_preference !== undefined) {
         updates.push(`diet_preference = $${placeholderIdx++}`);
         values.push(diet_preference);
+      }
+      if (diet_schedule !== undefined) {
+        updates.push(`diet_schedule = $${placeholderIdx++}`);
+        values.push(JSON.stringify(diet_schedule || {}));
       }
       if (is_active !== undefined) {
         updates.push(`is_active = $${placeholderIdx++}`);

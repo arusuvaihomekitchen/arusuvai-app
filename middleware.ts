@@ -11,7 +11,12 @@ export async function middleware(request: NextRequest) {
   // Keep all authenticated screens usable while blocking accidental writes
   // when READ_ONLY_MODE=true is enabled in the local environment.
   const isProtectedWrite = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)
-    && (pathname.startsWith('/api/admin') || pathname.startsWith('/api/client') || pathname.startsWith('/api/delivery'));
+    && (
+      pathname.startsWith('/api/admin') ||
+      pathname.startsWith('/api/client') ||
+      pathname.startsWith('/api/delivery') ||
+      pathname.startsWith('/api/public/onboard')
+    );
   if (process.env.READ_ONLY_MODE === 'true' && isProtectedWrite) {
     return NextResponse.json(
       { success: false, error: 'Read-only test mode is enabled; no database changes were made.' },
@@ -106,5 +111,6 @@ export const config = {
     '/api/client/:path*',
     '/api/admin/:path*',
     '/api/delivery/:path*',
+    '/api/public/onboard',
   ],
 };

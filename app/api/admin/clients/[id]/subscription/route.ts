@@ -150,3 +150,81 @@ export async function DELETE(
   }
 }
 
+export async function PATCH(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const session = await getSession();
+    if (!session || session.role !== 'admin') {
+      return NextResponse.json<ApiResponse>({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const { id: clientId } = await params;
+    const { subscription_id, meal_type } = (await req.json()) as {
+      subscription_id?: string;
+      meal_type?: 'Breakfast' | 'Lunch' | 'Dinner';
+    };
+
+    if (!subscription_id || !meal_type || !['Breakfast', 'Lunch', 'Dinner'].includes(meal_type)) {
+      return NextResponse.json<ApiResponse>(
+        { success: false, error: 'subscription_id and valid meal_type are required' },
+        { status: 400 }
+      );
+    }
+
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+
+      const subRes = await db.query(
+        `SELECT * FROM subscriptions WHERE id = $1 AND client_id = $2 FOR UPDATE`,
+        [subscription_id, clientId]
+      );
+      const sub = subRes.rows[0];
+      if (!sub) {
+        await db.query('ROLLBACK');
+        return NextResponse.json<ApiResponse>({ success: false, error: 'Subscription not found' }, { status: 404 });
+      }
+
+      const nextB = meal_type === 'Breakfast' ? false : Boolean(sub.subscribe_breakfast);
+      const nextL = meal_type === 'Lunch' ? false : Boolean(sub.subscribe_lunch);
+      const nextD = meal_type === 'Dinner' ? false : Boolean(sub.subscribe_dinner);
+      const anyRemaining = nextB || nextL || nextD;
+
+      const updated = await db.query(
+        `UPDATE subscriptions
+         SET subscribe_breakfast = $1,
+             subscribe_lunch = $2,
+             subscribe_dinner = $3,
+             status = $4
+         WHERE id = $5 AND client_id = $6
+         RETURNING *`,
+        [nextB, nextL, nextD, anyRemaining ? sub.status : 'cancelled', subscription_id, clientId]
+      );
+
+      // Remove uncompleted deliveries for today or future for the cancelled meal
+      const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      await db.query(
+        `DELETE FROM daily_deliveries
+         WHERE client_id = $1 AND meal_type = $2 AND date >= $3 AND status IN ('pending', 'assigned')`,
+        [clientId, meal_type, today]
+      );
+
+      await db.query('COMMIT');
+      return NextResponse.json<ApiResponse>({
+        success: true,
+        data: { subscription: updated.rows[0], cancelled_meal: meal_type, remaining_active: anyRemaining },
+      });
+    } catch (e) {
+      await db.query('ROLLBACK');
+      throw e;
+    } finally {
+      db.release();
+    }
+  } catch (err) {
+    console.error('[admin/clients/[id]/subscription PATCH]', err);
+    return NextResponse.json<ApiResponse>({ success: false, error: 'Server error' }, { status: 500 });
+  }
+}
+

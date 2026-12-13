@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Badge from '@/components/ui/Badge';
+import ClientMealControls from '@/components/client/ClientMealControls';
 import { formatDate, formatToday, getSubscriptionStatus, addServiceDays, countServiceDays } from '@/lib/dateUtils';
 import type { Subscription, DailyDelivery } from '@/types';
 import { useTranslation } from '@/i18n';
@@ -266,6 +267,8 @@ export default function ClientHomePage() {
               delivery={delivery}
             />
           ))}
+
+          <ClientMealControls />
         </>
       )}
 

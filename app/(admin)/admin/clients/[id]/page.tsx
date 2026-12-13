@@ -8,8 +8,12 @@ import Badge from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
 import Modal from '@/components/ui/Modal';
 import CustomConfirmModal from '@/components/ui/CustomConfirmModal';
+import WhatsAppReminderButton from '@/components/ui/WhatsAppReminderButton';
+import DietSchedulePicker, { defaultMixSchedule } from '@/components/ui/DietSchedulePicker';
+import PaymentProofModal, { type PaymentRecord } from '@/components/admin/PaymentProofModal';
 import { countServiceDays, addServiceDays } from '@/lib/dateUtils';
 import { swrFetch, invalidateCache } from '@/lib/clientCache';
+import type { DietSchedule } from '@/types';
 
 interface ClientDetailProps {
   params: Promise<{ id: string }>;
@@ -47,6 +51,9 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [subToDelete, setSubToDelete] = useState<any | null>(null);
   const [deletingSub, setDeletingSub] = useState(false);
+  const [mealToCancel, setMealToCancel] = useState<{ sub: any; meal: 'Breakfast' | 'Lunch' | 'Dinner' } | null>(null);
+  const [cancellingMeal, setCancellingMeal] = useState(false);
+  const [selectedPayment, setSelectedPayment] = useState<PaymentRecord | null>(null);
 
   // Packages list
   const [packages, setPackages] = useState<{ id: string; name: string; days: number; price: number; meal_type: string; diet_type: string }[]>([]);
@@ -67,6 +74,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
     sub_status: 'active',
     subscribe_breakfast: false, subscribe_lunch: true, subscribe_dinner: true,
     diet_preference: 'Veg',
+    diet_schedule: defaultMixSchedule() as DietSchedule,
   });
 
   const [skipForm, setSkipForm] = useState({
@@ -235,6 +243,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       subscribe_lunch: s?.subscribe_lunch !== false,
       subscribe_dinner: s?.subscribe_dinner !== false,
       diet_preference: c.diet_preference || 'Veg',
+      diet_schedule: (c.diet_schedule && Object.keys(c.diet_schedule).length > 0) ? c.diet_schedule : defaultMixSchedule(),
     });
     setShowEditModal(true);
   }
@@ -314,7 +323,10 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       const res = await fetch(`/api/admin/clients/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(editForm),
+        body: JSON.stringify({
+          ...editForm,
+          diet_schedule: editForm.diet_preference === 'Mix & Match' ? editForm.diet_schedule : {},
+        }),
       });
       const json = await res.json();
       if (json.success) {
@@ -416,6 +428,34 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
     }
   }
 
+  async function handleCancelSingleMeal() {
+    if (!mealToCancel) return;
+    setCancellingMeal(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/admin/clients/${id}/subscription`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subscription_id: mealToCancel.sub.id,
+          meal_type: mealToCancel.meal,
+        }),
+      });
+      const json = await res.json();
+      if (json.success) {
+        invalidateCache('/api/admin/clients');
+        invalidateCache(`/api/admin/clients/${id}`);
+        invalidateCache('/api/admin/today');
+        setMealToCancel(null);
+        loadData(true);
+      } else {
+        setError(json.error ?? 'Failed to cancel meal');
+      }
+    } finally {
+      setCancellingMeal(false);
+    }
+  }
+
   if (loading) {
     return <div style={{ textAlign: 'center', padding: 50, color: 'var(--color-text-light)' }}>Loading details…</div>;
   }
@@ -455,6 +495,33 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   const isAnyNotStarted = lunchStatus === 'not_started' || dinnerStatus === 'not_started' || bfastStatus === 'not_started';
   const overallStatus = isAnyActive ? 'active' : isAnyNotStarted ? 'not_started' : (lunchSub || dinnerSub || bfastSub || data.subscription) ? 'expired' : 'none';
 
+  const activeSummaryParts: string[] = [];
+  const activeDaysList: number[] = [];
+  let latestActiveEndDate: string | null = null;
+  if (lunchSub && lunchStatus === 'active') {
+    activeSummaryParts.push(`Lunch: ${lunchDays}d left`);
+    if (lunchDays !== null) activeDaysList.push(lunchDays);
+    if (!latestActiveEndDate || lunchSub.end_date > latestActiveEndDate) latestActiveEndDate = lunchSub.end_date;
+  }
+  if (dinnerSub && dinnerStatus === 'active') {
+    activeSummaryParts.push(`Dinner: ${dinnerDays}d left`);
+    if (dinnerDays !== null) activeDaysList.push(dinnerDays);
+    if (!latestActiveEndDate || dinnerSub.end_date > latestActiveEndDate) latestActiveEndDate = dinnerSub.end_date;
+  }
+  if (bfastSub && bfastStatus === 'active') {
+    activeSummaryParts.push(`Breakfast: ${bfastDays}d left`);
+    if (bfastDays !== null) activeDaysList.push(bfastDays);
+    if (!latestActiveEndDate || bfastSub.end_date > latestActiveEndDate) latestActiveEndDate = bfastSub.end_date;
+  }
+  const overallReminder = {
+    name: client.name,
+    mealType: activeSummaryParts.length === 1 ? (lunchSub && lunchStatus === 'active' ? 'Lunch' : dinnerSub && dinnerStatus === 'active' ? 'Dinner' : 'Breakfast') : 'All',
+    daysLeft: activeDaysList.length > 0 ? Math.min(...activeDaysList) : undefined,
+    endDate: latestActiveEndDate || lunchSub?.end_date || dinnerSub?.end_date || bfastSub?.end_date,
+    mealsSummary: activeSummaryParts.length > 1 ? activeSummaryParts.join(', ') : undefined,
+    isExpired: overallStatus === 'expired',
+  };
+
   const filteredPackages = packages.filter((pkg) => {
     if (renewMealFilter === 'Lunch') return pkg.meal_type === 'Lunch' || (pkg.meal_type?.includes('Lunch') && !pkg.meal_type?.includes('Dinner'));
     if (renewMealFilter === 'Dinner') return pkg.meal_type === 'Dinner' || (pkg.meal_type?.includes('Dinner') && !pkg.meal_type?.includes('Lunch'));
@@ -473,13 +540,21 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
           <div>
             <h1 style={{ fontSize: 24, fontWeight: 900, color: 'var(--color-text)', fontFamily: 'Georgia, serif', margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
               {client.name}
-              <span style={{ fontSize: 16 }}>{client.diet_preference === 'Non-Veg' ? '🔴' : '🟢'}</span>
+              <span style={{ fontSize: 16 }}>
+                {client.diet_preference === 'Non-Veg' ? '🔴' : client.diet_preference === 'Mix & Match' ? '🟢🔴' : '🟢'}
+              </span>
             </h1>
             <p style={{ fontSize: 12, color: 'var(--color-text-light)', margin: '4px 0 0' }}>
               Registered on {new Date(client.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
             </p>
           </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <WhatsAppReminderButton
+              phone={client.phone_number}
+              reminder={overallReminder}
+              label="WhatsApp Reminder"
+              size="md"
+            />
             <a 
               href={`/api/admin/clients/${id}/export`}
               download
@@ -499,14 +574,21 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       </div>
 
       {/* Profile & Subscription Overview */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 16 }}>
         {/* Profile Card */}
         <div style={cardStyle}>
           <h3 style={cardTitleStyle}>👤 Client Details</h3>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 }}>
             <div style={infoRowStyle}>
               <span style={labelStyle}>Phone Number</span>
-              <span style={valueStyle}>📞 {client.phone_number || '—'}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={valueStyle}>📞 {client.phone_number || '—'}</span>
+                <WhatsAppReminderButton
+                  phone={client.phone_number}
+                  reminder={overallReminder}
+                  label="Remind"
+                />
+              </div>
             </div>
             <div style={infoRowStyle}>
               <span style={labelStyle}>Delivery Location</span>
@@ -530,7 +612,22 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
             </div>
             <div style={infoRowStyle}>
               <span style={labelStyle}>Diet Preference</span>
-              <span style={valueStyle}>{client.diet_preference === 'Non-Veg' ? '🔴 Non-Veg' : '🟢 Veg'}</span>
+              <div style={{ textAlign: 'right' }}>
+                <span style={valueStyle}>
+                  {client.diet_preference === 'Non-Veg'
+                    ? '🔴 Non-Veg'
+                    : client.diet_preference === 'Mix & Match'
+                    ? '🟢🔴 Mix & Match'
+                    : '🟢 Veg'}
+                </span>
+                {client.diet_preference === 'Mix & Match' && client.diet_schedule && (
+                  <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginTop: 4 }}>
+                    {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+                      .map((d) => `${d.slice(0, 3)}: ${client.diet_schedule?.[d] === 'Non-Veg' ? '🔴 NV' : '🟢 Veg'}`)
+                      .join(' · ')}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -584,7 +681,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, paddingTop: 4, borderTop: '1px dashed #CBD5E1' }}>
                     <span style={{ fontWeight: 700, color: '#166534' }}>Days Remaining:</span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span style={{ fontWeight: 900, fontSize: 14, color: lunchDays === 0 ? 'var(--color-error)' : '#166534' }}>
                         {lunchDays !== null ? `${lunchDays} days left` : '—'}
                       </span>
@@ -593,6 +690,17 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                           +{lunchSkips} skips
                         </span>
                       )}
+                      <WhatsAppReminderButton
+                        phone={client.phone_number}
+                        label="Remind"
+                        reminder={{
+                          name: client.name,
+                          mealType: 'Lunch',
+                          daysLeft: lunchStatus === 'expired' ? undefined : lunchDays,
+                          endDate: lunchSub.end_date,
+                          isExpired: lunchStatus === 'expired',
+                        }}
+                      />
                       <button
                         type="button"
                         onClick={() => triggerRenew('Lunch')}
@@ -600,6 +708,16 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                       >
                         🔄 Renew
                       </button>
+                      {lunchStatus === 'active' && (
+                        <button
+                          type="button"
+                          onClick={() => setMealToCancel({ sub: lunchSub, meal: 'Lunch' })}
+                          title="Cancel only Lunch (keeps other meals active)"
+                          style={{ background: 'white', border: '1px solid #FDBA74', color: '#C2410C', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                        >
+                          ✕ Cancel Meal
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setSubToDelete(lunchSub)}
@@ -664,7 +782,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, paddingTop: 4, borderTop: '1px dashed #CBD5E1' }}>
                     <span style={{ fontWeight: 700, color: '#7E22CE' }}>Days Remaining:</span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span style={{ fontWeight: 900, fontSize: 14, color: dinnerDays === 0 ? 'var(--color-error)' : '#7E22CE' }}>
                         {dinnerDays !== null ? `${dinnerDays} days left` : '—'}
                       </span>
@@ -673,6 +791,17 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                           +{dinnerSkips} skips
                         </span>
                       )}
+                      <WhatsAppReminderButton
+                        phone={client.phone_number}
+                        label="Remind"
+                        reminder={{
+                          name: client.name,
+                          mealType: 'Dinner',
+                          daysLeft: dinnerStatus === 'expired' ? undefined : dinnerDays,
+                          endDate: dinnerSub.end_date,
+                          isExpired: dinnerStatus === 'expired',
+                        }}
+                      />
                       <button
                         type="button"
                         onClick={() => triggerRenew('Dinner')}
@@ -680,6 +809,16 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                       >
                         🔄 Renew
                       </button>
+                      {dinnerStatus === 'active' && (
+                        <button
+                          type="button"
+                          onClick={() => setMealToCancel({ sub: dinnerSub, meal: 'Dinner' })}
+                          title="Cancel only Dinner (keeps other meals active)"
+                          style={{ background: 'white', border: '1px solid #FDBA74', color: '#C2410C', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                        >
+                          ✕ Cancel Meal
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setSubToDelete(dinnerSub)}
@@ -722,8 +861,18 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--color-text-muted)', marginTop: 4, paddingTop: 4, borderTop: '1px dashed #CBD5E1' }}>
                   <span>Period: {new Date(bfastSub.start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – {new Date(bfastSub.end_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <span style={{ fontWeight: 900, color: '#B45309' }}>{bfastDays !== null ? `${bfastDays} days left` : '—'}</span>
+                    {bfastStatus === 'active' && (
+                      <button
+                        type="button"
+                        onClick={() => setMealToCancel({ sub: bfastSub, meal: 'Breakfast' })}
+                        title="Cancel only Breakfast (keeps other meals active)"
+                        style={{ background: 'white', border: '1px solid #FDBA74', color: '#C2410C', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        ✕ Cancel Meal
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setSubToDelete(bfastSub)}
@@ -780,8 +929,70 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         </div>
       </div>
 
+      {/* Payments & Admin Proof Section */}
+      <div style={cardStyle}>
+        <h3 style={cardTitleStyle}>💳 Payments &amp; Proof (Admin Only)</h3>
+        {(!data.payments || data.payments.length === 0) ? (
+          <div style={emptyLogStyle}>No payment records generated yet.</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {data.payments.map((p: PaymentRecord) => {
+              const mLabel = new Date(p.year, p.month - 1, 1).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+              const isPaid = p.status === 'paid';
+              return (
+                <div key={p.id} style={{ ...logItemStyle, flexWrap: 'wrap', gap: 10 }}>
+                  <div>
+                    <div style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--color-text)' }}>
+                      {mLabel} · ₹{Number(p.amount || 0).toLocaleString('en-IN')}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--color-text-muted)', marginTop: 2 }}>
+                      {isPaid ? (
+                        <>
+                          Paid via {p.payment_method || 'UPI'}
+                          {p.payment_reference ? ` · Ref: ${p.payment_reference}` : ''}
+                          {p.settled_at ? ` · On ${new Date(p.settled_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : ''}
+                        </>
+                      ) : (
+                        'Awaiting payment confirmation from Admin'
+                      )}
+                    </div>
+                    {p.payment_notes && (
+                      <div style={{ fontSize: 11, color: 'var(--color-text-light)', fontStyle: 'italic' }}>
+                        📝 {p.payment_notes}
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: 999,
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        background: isPaid ? '#DCFCE7' : '#FEE2E2',
+                        color: isPaid ? '#166534' : '#991B1B',
+                      }}
+                    >
+                      {isPaid ? 'Paid ✓' : 'Unpaid ✕'}
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={isPaid ? 'ghost' : 'primary'}
+                      onClick={() => setSelectedPayment(p)}
+                    >
+                      {isPaid ? (p.proof_image ? '📎 View / Edit Proof' : 'Edit Proof') : '📤 Upload Proof & Mark Paid'}
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {/* History Log Panels */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20, marginTop: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 20, marginTop: 10 }}>
         {/* Deliveries Log */}
         <div style={cardStyle}>
           <h3 style={cardTitleStyle}>🍱 Recent Deliveries</h3>
@@ -1040,16 +1251,12 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
 
         <div style={{ marginBottom: 16 }}>
           <label style={fieldLabel}>Diet Preference</label>
-          <div style={{ display: 'flex', gap: 12 }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
-              <input type="radio" name="edit_diet_preference" value="Veg" checked={editForm.diet_preference === 'Veg'} onChange={(e) => setEditForm(f => ({ ...f, diet_preference: 'Veg' }))} />
-              Veg 🟢
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
-              <input type="radio" name="edit_diet_preference" value="Non-Veg" checked={editForm.diet_preference === 'Non-Veg'} onChange={(e) => setEditForm(f => ({ ...f, diet_preference: 'Non-Veg' }))} />
-              Non-Veg 🔴
-            </label>
-          </div>
+          <DietSchedulePicker
+            dietPreference={editForm.diet_preference}
+            dietSchedule={editForm.diet_schedule}
+            onChangePreference={(pref) => setEditForm((f) => ({ ...f, diet_preference: pref }))}
+            onChangeSchedule={(sched) => setEditForm((f) => ({ ...f, diet_schedule: sched }))}
+          />
         </div>
 
         {/* Client Profile Status Checkbox */}
@@ -1275,6 +1482,32 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         cancelText="Cancel"
         variant="danger"
         loading={deletingSub}
+      />
+
+      {/* Cancel Single Meal Confirmation Modal */}
+      <CustomConfirmModal
+        open={!!mealToCancel}
+        onClose={() => setMealToCancel(null)}
+        onConfirm={handleCancelSingleMeal}
+        title={`Cancel Only ${mealToCancel?.meal || ''}`}
+        message={mealToCancel ? `Cancel only ${mealToCancel.meal} from this subscription for ${client.name}? Other active meals in the plan will keep running normally, and pending ${mealToCancel.meal} deliveries from today onward will be removed.` : ''}
+        confirmText={`Cancel ${mealToCancel?.meal || 'Meal'}`}
+        cancelText="Keep Meal"
+        variant="danger"
+        loading={cancellingMeal}
+      />
+
+      {/* Admin Payment Proof Upload Modal */}
+      <PaymentProofModal
+        open={!!selectedPayment}
+        payment={selectedPayment}
+        clientName={client.name}
+        onClose={() => setSelectedPayment(null)}
+        onSaved={() => {
+          invalidateCache('/api/admin/clients');
+          invalidateCache(`/api/admin/clients/${id}`);
+          loadData(true);
+        }}
       />
     </div>
   );

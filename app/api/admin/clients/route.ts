@@ -37,6 +37,13 @@ export async function GET() {
          sb.status as bfast_status,
          p.payment_id,
          p.status as payment_status,
+         p.amount as payment_amount,
+         p.month as payment_month,
+         p.year as payment_year,
+         p.payment_method,
+         p.payment_reference,
+         p.payment_notes,
+         p.proof_image,
          COALESCE(b_skips.count, 0) as breakfast_skips,
          COALESCE(l_skips.count, 0) as lunch_skips,
          COALESCE(d_skips.count, 0) as dinner_skips,
@@ -65,7 +72,7 @@ export async function GET() {
          ORDER BY created_at DESC LIMIT 1
        ) s_latest ON true
        LEFT JOIN LATERAL (
-         SELECT id as payment_id, status FROM payments
+         SELECT id as payment_id, status, amount, month, year, payment_method, payment_reference, payment_notes, proof_image FROM payments
          WHERE client_id = u.id 
            AND year = EXTRACT(YEAR FROM COALESCE(sl.start_date, sd.start_date, s_latest.start_date))
            AND month = EXTRACT(MONTH FROM COALESCE(sl.start_date, sd.start_date, s_latest.start_date))
@@ -117,7 +124,7 @@ export async function POST(req: NextRequest) {
     const session = await getSession();
     if (!session) return NextResponse.json<ApiResponse>({ success: false, error: 'Unauthorized' }, { status: 401 });
 
-    const { name, phone_number, location, pincode, gmap_link, password, delivery_note, subscription, subscriptions, diet_preference } = await req.json();
+    const { name, phone_number, location, pincode, gmap_link, password, delivery_note, subscription, subscriptions, diet_preference, diet_schedule } = await req.json();
 
     if (!name || !phone_number || !password || !pincode) {
       return NextResponse.json<ApiResponse>({ success: false, error: 'Name, phone number, password, and pincode are required' }, { status: 400 });
@@ -131,9 +138,9 @@ export async function POST(req: NextRequest) {
       await db.query('BEGIN');
 
       await db.query(
-        `INSERT INTO users (id, name, phone_number, role, location, pincode, gmap_link, username, password_hash, delivery_note, created_by, diet_preference)
-         VALUES ($1, $2, $3, 'client', $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [userId, name, phone_number, location ?? '', pincode ?? null, gmap_link ?? null, phone_number, passwordHash, delivery_note ?? '', session.id, diet_preference ?? 'Veg']
+        `INSERT INTO users (id, name, phone_number, role, location, pincode, gmap_link, username, password_hash, delivery_note, created_by, diet_preference, diet_schedule)
+         VALUES ($1, $2, $3, 'client', $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [userId, name, phone_number, location ?? '', pincode ?? null, gmap_link ?? null, phone_number, passwordHash, delivery_note ?? '', session.id, diet_preference ?? 'Veg', JSON.stringify(diet_schedule ?? {})]
       );
 
       // Support either an array of subscriptions or a single subscription

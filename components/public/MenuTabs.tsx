@@ -8,6 +8,8 @@ interface MenuRow {
   day_of_week: string;
   meal_type: string;
   items: string[];
+  alt_title?: string;
+  alt_items?: string[];
   is_veg_override: boolean;
 }
 
@@ -17,6 +19,8 @@ interface MenuTabsProps {
 }
 
 const PACKAGES = [
+  { id: 'veg_breakfast', label: 'Veg Breakfast', menuType: 'veg', mealType: 'Breakfast', icon: '🍳' },
+  { id: 'non_veg_breakfast', label: 'Non-Veg Breakfast', menuType: 'non_veg', mealType: 'Breakfast', icon: '🍖' },
   { id: 'veg_lunch', label: 'Veg Lunch', menuType: 'veg', mealType: 'Lunch', icon: '🌿' },
   { id: 'non_veg_lunch', label: 'Non-Veg Lunch', menuType: 'non_veg', mealType: 'Lunch', icon: '🍗' },
   { id: 'premium_lunch', label: 'Premium Non-Veg Lunch', menuType: 'premium_non_veg', mealType: 'Lunch', icon: '👑' },
@@ -27,7 +31,7 @@ const PACKAGES = [
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 export default function MenuTabs({ menuRows, dateRange }: MenuTabsProps) {
-  const [activeTab, setActiveTab] = useState<'Lunch' | 'Dinner'>('Lunch');
+  const [activeTab, setActiveTab] = useState<'Breakfast' | 'Lunch' | 'Dinner'>('Lunch');
   const todayDayName = new Date().toLocaleDateString('en-US', { weekday: 'long', timeZone: 'Asia/Kolkata' });
   const fallback = ['Menu not set yet'];
 
@@ -66,7 +70,13 @@ export default function MenuTabs({ menuRows, dateRange }: MenuTabsProps) {
         </div>
       </div>
 
-      <div style={{ display: 'flex', gap: 12, marginBottom: 24, padding: 4, background: '#F8F9FA', borderRadius: 12, width: 'fit-content', border: '1px solid #E8E2D5' }}>
+      <div style={{ display: 'flex', gap: 12, marginBottom: 24, padding: 4, background: '#F8F9FA', borderRadius: 12, width: 'fit-content', border: '1px solid #E8E2D5', flexWrap: 'wrap' }}>
+        <button 
+          onClick={() => setActiveTab('Breakfast')}
+          style={{ padding: '10px 24px', border: 'none', background: activeTab === 'Breakfast' ? 'white' : 'transparent', color: activeTab === 'Breakfast' ? '#1A2E1A' : '#5C6E5C', borderRadius: 8, fontWeight: 800, fontSize: 15, cursor: 'pointer', boxShadow: activeTab === 'Breakfast' ? '0 2px 8px rgba(0,0,0,0.05)' : 'none', transition: 'all 0.2s' }}
+        >
+          🍳 Breakfast Menu
+        </button>
         <button 
           onClick={() => setActiveTab('Lunch')}
           style={{ padding: '10px 24px', border: 'none', background: activeTab === 'Lunch' ? 'white' : 'transparent', color: activeTab === 'Lunch' ? '#1A2E1A' : '#5C6E5C', borderRadius: 8, fontWeight: 800, fontSize: 15, cursor: 'pointer', boxShadow: activeTab === 'Lunch' ? '0 2px 8px rgba(0,0,0,0.05)' : 'none', transition: 'all 0.2s' }}
@@ -119,6 +129,7 @@ export default function MenuTabs({ menuRows, dateRange }: MenuTabsProps) {
                   {PACKAGES.filter(p => p.mealType === activeTab).map(pkg => {
                     const rowData = menuRows.find(r => r.menu_type === pkg.menuType && r.meal_type === pkg.mealType && r.day_of_week === day);
                     const items = rowData?.items?.length ? rowData.items : fallback;
+                    const altItems = rowData?.alt_items?.length ? rowData.alt_items : [];
                     const isVegOverride = rowData?.is_veg_override;
                     const visiblePkgs = PACKAGES.filter(p => p.mealType === activeTab);
                     return (
@@ -131,6 +142,22 @@ export default function MenuTabs({ menuRows, dateRange }: MenuTabsProps) {
                             </li>
                           ))}
                         </ul>
+                        {altItems.length > 0 && (
+                          <div style={{
+                            marginTop: 12,
+                            padding: '10px 12px',
+                            borderRadius: 10,
+                            background: '#FFFBEB',
+                            border: '1px solid #FDE68A',
+                          }}>
+                            <div style={{ fontSize: 11, fontWeight: 800, color: '#92400E', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 4 }}>
+                              🔄 Alternative Complete Meal{rowData?.alt_title ? `: ${rowData.alt_title}` : ''}
+                            </div>
+                            <div style={{ fontSize: 12.5, color: '#78350F', lineHeight: 1.45 }}>
+                              {altItems.join(', ')}
+                            </div>
+                          </div>
+                        )}
                         {isVegOverride && (
                           <div style={{ 
                             display: 'inline-block', marginTop: 12, padding: '4px 10px', 

@@ -5,7 +5,7 @@ import Button from '@/components/ui/Button';
 import { swrFetch, invalidateCache } from '@/lib/clientCache';
 
 type MenuType = 'veg' | 'non_veg' | 'premium_non_veg';
-type MealType = 'Lunch' | 'Dinner';
+type MealType = 'Breakfast' | 'Lunch' | 'Dinner';
 
 interface MenuRow {
   id: number;
@@ -13,6 +13,8 @@ interface MenuRow {
   day_of_week: string;
   meal_type: MealType;
   items: string[];
+  alt_title?: string;
+  alt_items?: string[];
   is_veg_override: boolean;
 }
 
@@ -29,6 +31,8 @@ export default function AdminWeeklyMenuPage() {
   const [error, setError] = useState<string | null>(null);
   // Local edits: key = `${menuType}-${day}-${mealType}`, value = comma-joined items string
   const [edits, setEdits] = useState<Record<string, string>>({});
+  const [altTitleEdits, setAltTitleEdits] = useState<Record<string, string>>({});
+  const [altItemEdits, setAltItemEdits] = useState<Record<string, string>>({});
   const [vegOverrides, setVegOverrides] = useState<Record<string, boolean>>({});
 
   const load = useCallback((bypass = false) => {
@@ -57,6 +61,20 @@ export default function AdminWeeklyMenuPage() {
     return row ? row.items.join(', ') : '';
   }
 
+  function getAltTitle(day: string): string {
+    const key = `${menuType}-${day}-${mealType}`;
+    if (key in altTitleEdits) return altTitleEdits[key];
+    const row = rows.find((r) => r.menu_type === menuType && r.day_of_week === day && r.meal_type === mealType);
+    return row?.alt_title || '';
+  }
+
+  function getAltItems(day: string): string {
+    const key = `${menuType}-${day}-${mealType}`;
+    if (key in altItemEdits) return altItemEdits[key];
+    const row = rows.find((r) => r.menu_type === menuType && r.day_of_week === day && r.meal_type === mealType);
+    return row?.alt_items ? row.alt_items.join(', ') : '';
+  }
+
   function getVegOverride(day: string): boolean {
     const key = `${menuType}-${day}-${mealType}`;
     if (key in vegOverrides) return vegOverrides[key];
@@ -78,6 +96,8 @@ export default function AdminWeeklyMenuPage() {
     const key = `${menuType}-${day}-${mealType}`;
     const value = edits[key] ?? getItems(day);
     const items = value.split(',').map((s) => s.trim()).filter(Boolean);
+    const altTitle = (altTitleEdits[key] ?? getAltTitle(day)).trim();
+    const altItems = (altItemEdits[key] ?? getAltItems(day)).split(',').map((s) => s.trim()).filter(Boolean);
     const isVegOverride = getVegOverride(day);
 
     setSaving(day);
@@ -86,7 +106,15 @@ export default function AdminWeeklyMenuPage() {
       const res = await fetch('/api/admin/weekly-menu', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ menu_type: menuType, day_of_week: day, meal_type: mealType, items, is_veg_override: isVegOverride }),
+        body: JSON.stringify({
+          menu_type: menuType,
+          day_of_week: day,
+          meal_type: mealType,
+          items,
+          alt_title: altTitle,
+          alt_items: altItems,
+          is_veg_override: isVegOverride,
+        }),
       });
       const data = await res.json();
       if (data.success) {
@@ -110,13 +138,23 @@ export default function AdminWeeklyMenuPage() {
       const key = `${menuType}-${day}-${mealType}`;
       const value = edits[key];
       const isVegOverride = vegOverrides[key] ?? getVegOverride(day);
-      if (value !== undefined || key in vegOverrides) {
+      if (value !== undefined || key in altTitleEdits || key in altItemEdits || key in vegOverrides) {
         const currentItems = value ?? getItems(day);
         const items = currentItems.split(',').map((s) => s.trim()).filter(Boolean);
+        const altTitle = (altTitleEdits[key] ?? getAltTitle(day)).trim();
+        const altItems = (altItemEdits[key] ?? getAltItems(day)).split(',').map((s) => s.trim()).filter(Boolean);
         await fetch('/api/admin/weekly-menu', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ menu_type: menuType, day_of_week: day, meal_type: mealType, items, is_veg_override: isVegOverride }),
+          body: JSON.stringify({
+            menu_type: menuType,
+            day_of_week: day,
+            meal_type: mealType,
+            items,
+            alt_title: altTitle,
+            alt_items: altItems,
+            is_veg_override: isVegOverride,
+          }),
         });
       }
     }
@@ -227,6 +265,9 @@ export default function AdminWeeklyMenuPage() {
           👑 Premium Non-Veg
         </button>
         <div style={{ flex: 1, minWidth: 20 }} />
+        <button style={tabStyle(mealType === 'Breakfast', '#B45309')} onClick={() => setMealType('Breakfast')}>
+          🍳 Breakfast
+        </button>
         <button style={tabStyle(mealType === 'Lunch', '#2C5E2E')} onClick={() => setMealType('Lunch')}>
           ☀️ Lunch
         </button>
@@ -291,6 +332,9 @@ export default function AdminWeeklyMenuPage() {
                   </div>
                 )}
 
+                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: 6, textTransform: 'uppercase' }}>
+                  Default Complete Meal
+                </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <input
                     value={currentVal}
@@ -328,6 +372,49 @@ export default function AdminWeeklyMenuPage() {
                   >
                     {isSavingThis ? '…' : isSavedThis ? '✓ Saved' : 'Save'}
                   </button>
+                </div>
+
+                {/* Alternative Complete Meal */}
+                <div style={{ marginTop: 12, padding: 10, borderRadius: 10, background: '#FFFBEB', border: '1px solid #FDE68A' }}>
+                  <div style={{ fontSize: 11, fontWeight: 800, color: '#92400E', marginBottom: 6, textTransform: 'uppercase' }}>
+                    🔄 Alternative Complete Meal (Optional — no extra charge)
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <input
+                      value={getAltTitle(day)}
+                      onChange={(e) => {
+                        const key = `${menuType}-${day}-${mealType}`;
+                        setAltTitleEdits((prev) => ({ ...prev, [key]: e.target.value }));
+                      }}
+                      placeholder="Title (e.g. Chapathi Combo / Variety Rice)"
+                      style={{
+                        flex: '1 1 180px',
+                        padding: '8px 12px',
+                        border: '1.5px solid #FCD34D',
+                        borderRadius: 8,
+                        fontSize: 12.5,
+                        background: 'white',
+                        color: 'var(--color-text)',
+                      }}
+                    />
+                    <input
+                      value={getAltItems(day)}
+                      onChange={(e) => {
+                        const key = `${menuType}-${day}-${mealType}`;
+                        setAltItemEdits((prev) => ({ ...prev, [key]: e.target.value }));
+                      }}
+                      placeholder="Alternative items (e.g. 3 Chapathi, Veg Kurma, Curd Rice)"
+                      style={{
+                        flex: '2 1 260px',
+                        padding: '8px 12px',
+                        border: '1.5px solid #FCD34D',
+                        borderRadius: 8,
+                        fontSize: 12.5,
+                        background: 'white',
+                        color: 'var(--color-text)',
+                      }}
+                    />
+                  </div>
                 </div>
 
                 {/* Preview pills */}

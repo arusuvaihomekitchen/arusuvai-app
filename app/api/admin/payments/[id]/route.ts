@@ -14,16 +14,43 @@ export async function PATCH(
     }
 
     const { id } = await params;
-    const { status } = await req.json();
+    const { status, payment_method, payment_reference, payment_notes, proof_image } = await req.json();
 
     if (!['paid', 'unpaid'].includes(status)) {
       return NextResponse.json<ApiResponse>({ success: false, error: 'Invalid status' }, { status: 400 });
     }
 
-    const result = await pool.query(
-      `UPDATE payments SET status = $1 WHERE id = $2 RETURNING *`,
-      [status, id]
-    );
+    const result =
+      status === 'paid'
+        ? await pool.query(
+            `UPDATE payments
+             SET status = 'paid',
+                 settled_at = COALESCE(settled_at, CURRENT_DATE),
+                 payment_method = COALESCE($2, payment_method, 'UPI'),
+                 payment_reference = COALESCE($3, payment_reference),
+                 payment_notes = COALESCE($4, payment_notes),
+                 proof_image = COALESCE($5, proof_image),
+                 paid_by = $6
+             WHERE id = $1
+             RETURNING *`,
+            [
+              id,
+              payment_method || null,
+              payment_reference !== undefined ? payment_reference : null,
+              payment_notes !== undefined ? payment_notes : null,
+              proof_image !== undefined ? proof_image : null,
+              session.id,
+            ]
+          )
+        : await pool.query(
+            `UPDATE payments
+             SET status = 'unpaid',
+                 settled_at = NULL,
+                 paid_by = NULL
+             WHERE id = $1
+             RETURNING *`,
+            [id]
+          );
 
     if (result.rowCount === 0) {
       return NextResponse.json<ApiResponse>({ success: false, error: 'Payment not found' }, { status: 404 });
