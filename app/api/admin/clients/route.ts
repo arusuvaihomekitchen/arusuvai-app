@@ -54,22 +54,22 @@ export async function GET() {
        LEFT JOIN LATERAL (
          SELECT * FROM subscriptions
          WHERE client_id = u.id AND subscribe_lunch = true
-         ORDER BY (status = 'active') DESC, created_at DESC LIMIT 1
+         ORDER BY (status = 'active' AND end_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date) DESC, (status = 'active') DESC, end_date DESC, created_at DESC LIMIT 1
        ) sl ON true
        LEFT JOIN LATERAL (
          SELECT * FROM subscriptions
          WHERE client_id = u.id AND subscribe_dinner = true
-         ORDER BY (status = 'active') DESC, created_at DESC LIMIT 1
+         ORDER BY (status = 'active' AND end_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date) DESC, (status = 'active') DESC, end_date DESC, created_at DESC LIMIT 1
        ) sd ON true
        LEFT JOIN LATERAL (
          SELECT * FROM subscriptions
          WHERE client_id = u.id AND subscribe_breakfast = true
-         ORDER BY (status = 'active') DESC, created_at DESC LIMIT 1
+         ORDER BY (status = 'active' AND end_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date) DESC, (status = 'active') DESC, end_date DESC, created_at DESC LIMIT 1
        ) sb ON true
        LEFT JOIN LATERAL (
          SELECT * FROM subscriptions
          WHERE client_id = u.id
-         ORDER BY created_at DESC LIMIT 1
+         ORDER BY (status = 'active' AND end_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date) DESC, end_date DESC, created_at DESC LIMIT 1
        ) s_latest ON true
        LEFT JOIN LATERAL (
          SELECT id as payment_id, status, amount, month, year, payment_method, payment_reference, payment_notes, proof_image FROM payments

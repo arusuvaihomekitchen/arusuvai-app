@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import bcrypt from 'bcryptjs';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
+import { todayIST as getTodayIST, getCurrentActiveSubscriptions } from '@/lib/dateUtils';
 import type { ApiResponse } from '@/types';
 
 export async function GET(
@@ -29,32 +30,38 @@ export async function GET(
 
     const user = userRes.rows[0];
 
-    // Fetch all subscriptions
-    const subsRes = await pool.query(
-      `SELECT * FROM subscriptions WHERE client_id = $1 ORDER BY created_at DESC`,
-      [id]
-    );
-    const allSubs = subsRes.rows;
-
-    const lunchSub = allSubs.find(s => s.subscribe_lunch && s.status === 'active') || allSubs.find(s => s.subscribe_lunch) || null;
-    const dinnerSub = allSubs.find(s => s.subscribe_dinner && s.status === 'active') || allSubs.find(s => s.subscribe_dinner) || null;
-    const bfastSub = allSubs.find(s => s.subscribe_breakfast && s.status === 'active') || allSubs.find(s => s.subscribe_breakfast) || null;
-
-    const latestActiveSub = allSubs.find(s => s.status === 'active');
-    const subscription = latestActiveSub || allSubs[0] || null;
-
-    // Compute skip counts per meal
-    const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-    const skipsByMeal: Record<string, number> = { Breakfast: 0, Lunch: 0, Dinner: 0 };
-    const remainingSkipsByMeal: Record<string, number> = { Breakfast: 0, Lunch: 0, Dinner: 0 };
-    if (allSubs.length > 0) {
-      const countsRes = await pool.query(
+    // Fetch all subscriptions & approved skip counts together
+    const [subsRes, countsRes] = await Promise.all([
+      pool.query(
+        `SELECT * FROM subscriptions WHERE client_id = $1 ORDER BY end_date DESC, created_at DESC`,
+        [id]
+      ),
+      pool.query(
         `SELECT meal_type, date, COUNT(*) as count
          FROM skip_requests
          WHERE client_id = $1 AND status = 'approved'
          GROUP BY meal_type, date`,
         [id]
-      );
+      ),
+    ]);
+    const allSubs = subsRes.rows;
+    const todayIST = getTodayIST();
+    const currentSubs = getCurrentActiveSubscriptions(allSubs, countsRes.rows, todayIST);
+
+    const lunchSub = currentSubs.find(s => s.subscribe_lunch) || allSubs.find(s => s.subscribe_lunch && s.status === 'active') || allSubs.find(s => s.subscribe_lunch) || null;
+    const dinnerSub = currentSubs.find(s => s.subscribe_dinner) || allSubs.find(s => s.subscribe_dinner && s.status === 'active') || allSubs.find(s => s.subscribe_dinner) || null;
+    const bfastSub = currentSubs.find(s => s.subscribe_breakfast) || allSubs.find(s => s.subscribe_breakfast && s.status === 'active') || allSubs.find(s => s.subscribe_breakfast) || null;
+
+    const latestActiveSub = currentSubs[0] || allSubs.find(s => s.status === 'active');
+    const subscription = latestActiveSub || allSubs[0] || null;
+
+    const uniqueCurrentSubs = currentSubs.filter((s, idx, arr) => arr.findIndex(x => x.id === s.id) === idx);
+    const totalActiveAmount = uniqueCurrentSubs.reduce((sum, s) => sum + Number(s.amount || 0), 0);
+
+    // Compute skip counts per meal
+    const skipsByMeal: Record<string, number> = { Breakfast: 0, Lunch: 0, Dinner: 0 };
+    const remainingSkipsByMeal: Record<string, number> = { Breakfast: 0, Lunch: 0, Dinner: 0 };
+    if (allSubs.length > 0) {
       for (const r of countsRes.rows) {
         const meal = r.meal_type;
         const start = meal === 'Lunch' ? lunchSub?.start_date : meal === 'Dinner' ? dinnerSub?.start_date : bfastSub?.start_date;
@@ -98,6 +105,7 @@ export async function GET(
         client: user,
         subscription,
         subscriptions: allSubs,
+        total_active_amount: totalActiveAmount,
         lunch_sub: lunchSub,
         dinner_sub: dinnerSub,
         breakfast_sub: bfastSub,

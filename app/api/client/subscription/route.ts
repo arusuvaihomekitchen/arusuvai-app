@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
-import { countServiceDays, serviceDaysRemaining, addServiceDays } from '@/lib/dateUtils';
+import { countServiceDays, serviceDaysRemaining, addServiceDays, todayIST as getTodayIST, getCurrentActiveSubscriptions } from '@/lib/dateUtils';
 import type { ApiResponse, Subscription } from '@/types';
 
 export async function GET() {
@@ -9,32 +9,47 @@ export async function GET() {
     const session = await getSession();
     if (!session) return NextResponse.json<ApiResponse>({ success: false, error: 'Unauthorized' }, { status: 401 });
 
-    const result = await pool.query(
-      `SELECT * FROM subscriptions
-       WHERE client_id = $1
-       ORDER BY (status = 'active') DESC, created_at DESC`,
-      [session.id]
-    );
+    const [result, countsRes] = await Promise.all([
+      pool.query(
+        `SELECT * FROM subscriptions
+         WHERE client_id = $1
+         ORDER BY (status = 'active') DESC, end_date DESC, created_at DESC`,
+        [session.id]
+      ),
+      pool.query(
+        `SELECT meal_type, date, COUNT(*) as count 
+         FROM skip_requests 
+         WHERE client_id = $1 AND status = 'approved' 
+         GROUP BY meal_type, date`,
+        [session.id]
+      ),
+    ]);
 
     if (result.rows.length === 0) {
       return NextResponse.json<ApiResponse>({ success: true, data: null });
     }
 
+    const todayIST = getTodayIST();
     const allSubs = result.rows as Subscription[];
-    const activeSubs = allSubs.filter(s => s.status === 'active');
-    const primarySub = activeSubs[0] || allSubs[0];
+    const currentSubs = getCurrentActiveSubscriptions(allSubs, countsRes.rows, todayIST);
+    const activeSubs = currentSubs;
+    const primarySub = currentSubs[0] || allSubs[0];
 
-    const hasLunch = activeSubs.length > 0 ? activeSubs.some(s => s.subscribe_lunch) : primarySub.subscribe_lunch;
-    const hasDinner = activeSubs.length > 0 ? activeSubs.some(s => s.subscribe_dinner) : primarySub.subscribe_dinner;
-    const hasBfast = activeSubs.length > 0 ? activeSubs.some(s => s.subscribe_breakfast) : primarySub.subscribe_breakfast;
+    const hasLunch = currentSubs.length > 0 ? currentSubs.some(s => s.subscribe_lunch) : primarySub.subscribe_lunch;
+    const hasDinner = currentSubs.length > 0 ? currentSubs.some(s => s.subscribe_dinner) : primarySub.subscribe_dinner;
+    const hasBfast = currentSubs.length > 0 ? currentSubs.some(s => s.subscribe_breakfast) : primarySub.subscribe_breakfast;
 
-    const earliestStart = activeSubs.reduce((min, s) => s.start_date < min ? s.start_date : min, primarySub.start_date);
-    const latestEnd = activeSubs.reduce((max, s) => s.end_date > max ? s.end_date : max, primarySub.end_date);
+    const earliestStart = currentSubs.length > 0
+      ? currentSubs.reduce((min, s) => s.start_date < min ? s.start_date : min, primarySub.start_date)
+      : primarySub.start_date;
+    const latestEnd = currentSubs.length > 0
+      ? currentSubs.reduce((max, s) => s.end_date > max ? s.end_date : max, primarySub.end_date)
+      : primarySub.end_date;
 
-    // Sum amount (handling if same sub row)
-    const uniqueSubIds = new Set(activeSubs.map(s => s.id));
-    const totalAmount = uniqueSubIds.size > 0
-      ? activeSubs.filter((s, idx, arr) => arr.findIndex(x => x.id === s.id) === idx).reduce((sum, s) => sum + Number(s.amount), 0)
+    // Sum only current active subscriptions (deduplicated by ID), never ended historical plans
+    const uniqueCurrentSubs = currentSubs.filter((s, idx, arr) => arr.findIndex(x => x.id === s.id) === idx);
+    const totalAmount = uniqueCurrentSubs.length > 0
+      ? uniqueCurrentSubs.reduce((sum, s) => sum + Number(s.amount), 0)
       : Number(primarySub.amount);
 
     const sub: Subscription = {
@@ -47,22 +62,14 @@ export async function GET() {
       subscribe_breakfast: hasBfast,
     };
 
-    const lunchSub = activeSubs.find(s => s.subscribe_lunch) || null;
-    const dinnerSub = activeSubs.find(s => s.subscribe_dinner) || null;
-    const bfastSub = activeSubs.find(s => s.subscribe_breakfast) || null;
+    const lunchSub = activeSubs.find(s => s.subscribe_lunch) || allSubs.find(s => s.subscribe_lunch) || null;
+    const dinnerSub = activeSubs.find(s => s.subscribe_dinner) || allSubs.find(s => s.subscribe_dinner) || null;
+    const bfastSub = activeSubs.find(s => s.subscribe_breakfast) || allSubs.find(s => s.subscribe_breakfast) || null;
 
-    const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     const skipsByMeal: Record<string, number> = { Breakfast: 0, Lunch: 0, Dinner: 0 };
     const remainingSkipsByMeal: Record<string, number> = { Breakfast: 0, Lunch: 0, Dinner: 0 };
 
     if (allSubs.length > 0) {
-      const countsRes = await pool.query(
-        `SELECT meal_type, date, COUNT(*) as count 
-         FROM skip_requests 
-         WHERE client_id = $1 AND status = 'approved' 
-         GROUP BY meal_type, date`,
-        [session.id]
-      );
       for (const r of countsRes.rows) {
         const meal = r.meal_type;
         const start = meal === 'Lunch' ? (lunchSub?.start_date || primarySub.start_date)

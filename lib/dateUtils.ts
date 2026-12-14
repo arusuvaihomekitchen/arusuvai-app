@@ -90,6 +90,72 @@ export function todayIST(): string {
 }
 
 /**
+ * Normalize a Date or ISO date string into YYYY-MM-DD in IST.
+ */
+export function toISTDateString(value: Date | string): string {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+    return value.trim();
+  }
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value)) {
+    const d = new Date(value);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    }
+    return value.slice(0, 10);
+  }
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+export interface ApprovedSkipLike {
+  meal_type: string;
+  date: Date | string;
+  count?: string | number;
+}
+
+/**
+ * Filters subscriptions down to plans that are still current (status === 'active'
+ * and effective end date, including approved skips since start_date, is >= today).
+ * Prevents ended historical renewals from inflating active totals into lifetime spend.
+ */
+export function getCurrentActiveSubscriptions<T extends Subscription>(
+  subs: T[],
+  approvedSkips: ApprovedSkipLike[],
+  todayStr: string = todayIST()
+): T[] {
+  return subs.filter((s) => {
+    if (s.status !== 'active' || !s.start_date || !s.end_date) return false;
+    const startStr = toISTDateString(s.start_date);
+    const endStr = toISTDateString(s.end_date);
+    if (!endStr) return false;
+    if (endStr >= todayStr) return true;
+
+    const enabledMeals: string[] = [];
+    if (s.subscribe_breakfast) enabledMeals.push('Breakfast');
+    if (s.subscribe_lunch !== false) enabledMeals.push('Lunch');
+    if (s.subscribe_dinner) enabledMeals.push('Dinner');
+
+    let maxSkipDays = 0;
+    for (const meal of enabledMeals) {
+      let mealSkips = 0;
+      for (const sk of approvedSkips) {
+        if (sk.meal_type !== meal) continue;
+        const skStr = toISTDateString(sk.date);
+        if (skStr >= startStr) {
+          mealSkips += parseInt(String(sk.count ?? 1), 10) || 0;
+        }
+      }
+      if (mealSkips > maxSkipDays) maxSkipDays = mealSkips;
+    }
+
+    if (maxSkipDays === 0) return false;
+    const baseNoon = new Date(`${endStr}T12:00:00+05:30`);
+    const adjEnd = addServiceDays(baseNoon, maxSkipDays);
+    return toISTDateString(adjEnd) >= todayStr;
+  });
+}
+
+/**
  * Get greeting based on time of day
  */
 export function getGreeting(): string {

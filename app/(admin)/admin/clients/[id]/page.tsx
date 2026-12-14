@@ -486,10 +486,12 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   const dinnerSkips = parseInt(data.skipCounts?.find((s: any) => s.meal_type === 'Dinner')?.count || '0', 10);
   const bfastSkips = parseInt(data.skipCounts?.find((s: any) => s.meal_type === 'Breakfast')?.count || '0', 10);
 
-  const activeSubs = (data.subscriptions || []).filter((s: any) => s.status === 'active');
   const uniqueActiveMap = new Map();
-  activeSubs.forEach((s: any) => uniqueActiveMap.set(s.id, s));
-  const totalActiveAmount = Array.from(uniqueActiveMap.values()).reduce((sum: number, s: any) => sum + Number(s.amount || 0), 0);
+  if (lunchSub && (lunchStatus === 'active' || lunchStatus === 'not_started') && lunchSub.status === 'active') uniqueActiveMap.set(lunchSub.id, lunchSub);
+  if (dinnerSub && (dinnerStatus === 'active' || dinnerStatus === 'not_started') && dinnerSub.status === 'active') uniqueActiveMap.set(dinnerSub.id, dinnerSub);
+  if (bfastSub && (bfastStatus === 'active' || bfastStatus === 'not_started') && bfastSub.status === 'active') uniqueActiveMap.set(bfastSub.id, bfastSub);
+  const fallbackActiveAmount = Array.from(uniqueActiveMap.values()).reduce((sum: number, s: any) => sum + Number(s.amount || 0), 0);
+  const totalActiveAmount = typeof data.total_active_amount === 'number' ? data.total_active_amount : fallbackActiveAmount;
 
   const isAnyActive = lunchStatus === 'active' || dinnerStatus === 'active' || bfastStatus === 'active';
   const isAnyNotStarted = lunchStatus === 'not_started' || dinnerStatus === 'not_started' || bfastStatus === 'not_started';
