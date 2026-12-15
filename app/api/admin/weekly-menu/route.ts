@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import pool from '@/lib/db';
 
 const DAYS_ORDER = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const VALID_TYPES = ['veg', 'non_veg', 'premium_non_veg'];
+const VALID_TYPES = ['veg', 'non_veg'];
 const VALID_MEALS = ['Breakfast', 'Lunch', 'Dinner'];
 
 export async function GET() {
@@ -10,6 +10,7 @@ export async function GET() {
     const result = await pool.query(
       `SELECT id, menu_type, day_of_week, meal_type, items, alt_title, alt_items, is_veg_override, updated_at
        FROM weekly_menu
+       WHERE menu_type IN ('veg', 'non_veg')
        ORDER BY menu_type,
          CASE day_of_week
            WHEN 'Monday'    THEN 1

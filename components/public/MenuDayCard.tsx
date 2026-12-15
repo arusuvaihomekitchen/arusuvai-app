@@ -5,7 +5,7 @@ import React, { useState } from 'react';
 interface MenuDayCardProps {
   day: string;
   items: string[];
-  menuType: 'veg' | 'non_veg' | 'premium_non_veg';
+  menuType: 'veg' | 'non_veg';
   mealType?: 'Lunch' | 'Dinner';
   isVegOverride?: boolean;
 }
