@@ -372,9 +372,34 @@ export default function MenuTabs({ menuRows, dateRange }: MenuTabsProps) {
                   >
                     🔄 Alternative Complete Meal{rowData?.alt_title ? `: ${rowData.alt_title}` : ''}
                   </div>
-                  <div style={{ fontSize: 13, color: '#78350F', lineHeight: 1.45, fontWeight: 600 }}>
-                    {altItems.join(', ')}
-                  </div>
+                  <ul
+                    style={{
+                      margin: 0,
+                      padding: 0,
+                      listStyle: 'none',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                    }}
+                  >
+                    {altItems.map((altItem, idx) => (
+                      <li
+                        key={idx}
+                        style={{
+                          fontSize: 13,
+                          color: '#78350F',
+                          lineHeight: 1.45,
+                          fontWeight: 600,
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: 8,
+                        }}
+                      >
+                        <span style={{ color: '#B45309', fontWeight: 900 }}>•</span>
+                        <span>{altItem}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>
