@@ -18,7 +18,7 @@ interface MenuTabsProps {
 }
 
 const MEAL_TABS = [
-  { id: 'Breakfast' as const, label: 'Breakfast', icon: '🍳' },
+  { id: 'Breakfast' as const, label: 'Breakfast', icon: '☕' },
   { id: 'Lunch' as const, label: 'Lunch', icon: '🍱' },
   { id: 'Dinner' as const, label: 'Dinner', icon: '🌙' },
 ];
@@ -86,8 +86,8 @@ export default function MenuTabs({ menuRows, dateRange }: MenuTabsProps) {
           grid-template-columns: repeat(6, minmax(0, 1fr));
           gap: 8px;
           width: 100%;
-          max-width: 520px;
-          margin-bottom: 22px;
+          max-width: 580px;
+          margin: 0 auto 24px;
         }
         .menu-meal-btn {
           font-size: 13.5px;
@@ -113,11 +113,11 @@ export default function MenuTabs({ menuRows, dateRange }: MenuTabsProps) {
       `}</style>
 
       {/* Header */}
-      <div style={{ marginBottom: 20 }}>
+      <div style={{ marginBottom: 22, textAlign: 'center' }}>
         <h2 style={{ fontSize: 26, fontWeight: 800, color: '#1A2E1A', marginBottom: 8, letterSpacing: '-0.02em' }}>
           Weekly Menu
         </h2>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
           <p style={{ fontSize: 14.5, color: '#5C6E5C', margin: 0 }}>
             Freshly cooked meals for today and the rest of the week.
           </p>
@@ -144,12 +144,12 @@ export default function MenuTabs({ menuRows, dateRange }: MenuTabsProps) {
           display: 'grid',
           gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
           gap: 6,
-          marginBottom: 12,
+          margin: '0 auto 12px',
           padding: 4,
           background: '#F4F1E8',
           borderRadius: 14,
           width: '100%',
-          maxWidth: 520,
+          maxWidth: 580,
           border: '1px solid #E5DEC9',
         }}
       >
@@ -238,7 +238,7 @@ export default function MenuTabs({ menuRows, dateRange }: MenuTabsProps) {
       </div>
 
       {/* Selected Day & Meal Heading */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, marginBottom: 18, flexWrap: 'wrap' }}>
         <h3 style={{ fontSize: 20, fontWeight: 800, color: '#1A2E1A', margin: 0, letterSpacing: '-0.015em' }}>
           {selectedDay}&apos;s {activeTab} Menu
         </h3>
