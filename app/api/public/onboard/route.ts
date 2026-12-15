@@ -66,9 +66,9 @@ export async function POST(req: NextRequest) {
       preferred_start_date?: string | null;
     };
 
-    if (!name?.trim() || !phone_number?.trim() || !location?.trim() || !pincode?.trim()) {
+    if (!name?.trim() || !phone_number?.trim() || !location?.trim() || !pincode?.trim() || !gmap_link?.trim()) {
       return NextResponse.json<ApiResponse>(
-        { success: false, error: 'Name, phone number, area/location, and pincode are required.' },
+        { success: false, error: 'Name, phone number, area/location, pincode, and Google Maps link are required.' },
         { status: 400 }
       );
     }

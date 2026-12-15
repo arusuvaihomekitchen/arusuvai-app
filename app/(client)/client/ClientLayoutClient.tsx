@@ -11,6 +11,7 @@ interface ClientLayoutInnerProps {
 
 const tabs = [
   { href: '/client',         label: 'nav.home',    icon: '🏠' },
+  { href: '/client/menu',    label: 'Menu',        icon: '🍽️' },
   { href: '/client/skip',    label: 'nav.skip',    icon: '⏭' },
 ];
 
@@ -110,7 +111,7 @@ export default function ClientLayoutInner({ name, children }: ClientLayoutInnerP
                 transition: 'all 0.15s ease',
               }}
             >
-              {tab.icon} {t(tab.label)}
+              {tab.icon} {tab.label.startsWith('nav.') ? t(tab.label) : tab.label}
             </button>
           );
         })}

@@ -32,9 +32,12 @@ export async function POST(
       await client.query('BEGIN');
       for (const sub of subsToInsert) {
         const subId = `sub_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+        const bQty = Math.max(1, parseInt(String(sub.breakfast_qty ?? 1), 10) || 1);
+        const lQty = Math.max(1, parseInt(String(sub.lunch_qty ?? 1), 10) || 1);
+        const dQty = Math.max(1, parseInt(String(sub.dinner_qty ?? 1), 10) || 1);
         const result = await client.query(
-          `INSERT INTO subscriptions (id, client_id, type, amount, start_date, end_date, status, notes, created_by, subscribe_breakfast, subscribe_lunch, subscribe_dinner)
-           VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $11)
+          `INSERT INTO subscriptions (id, client_id, type, amount, start_date, end_date, status, notes, created_by, subscribe_breakfast, subscribe_lunch, subscribe_dinner, breakfast_qty, lunch_qty, dinner_qty)
+           VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $11, $12, $13, $14)
            RETURNING *`,
           [
             subId,
@@ -48,6 +51,9 @@ export async function POST(
             sub.subscribe_breakfast ?? false,
             sub.subscribe_lunch ?? false,
             sub.subscribe_dinner ?? false,
+            bQty,
+            lQty,
+            dQty,
           ]
         );
         insertedSubs.push(result.rows[0]);
@@ -161,9 +167,10 @@ export async function PATCH(
     }
 
     const { id: clientId } = await params;
-    const { subscription_id, meal_type } = (await req.json()) as {
+    const { subscription_id, meal_type, decrement_qty = true } = (await req.json()) as {
       subscription_id?: string;
       meal_type?: 'Breakfast' | 'Lunch' | 'Dinner';
+      decrement_qty?: boolean;
     };
 
     if (!subscription_id || !meal_type || !['Breakfast', 'Lunch', 'Dinner'].includes(meal_type)) {
@@ -187,6 +194,29 @@ export async function PATCH(
         return NextResponse.json<ApiResponse>({ success: false, error: 'Subscription not found' }, { status: 404 });
       }
 
+      const qtyCol = meal_type === 'Breakfast' ? 'breakfast_qty' : meal_type === 'Lunch' ? 'lunch_qty' : 'dinner_qty';
+      const currentQty = Math.max(1, parseInt(String(sub[qtyCol] ?? 1), 10) || 1);
+
+      // If this subscription includes multiple boxes (e.g. 2-3 Lunches) and caller wants to cancel just 1 box:
+      if (decrement_qty && currentQty > 1) {
+        const nextQty = currentQty - 1;
+        const updatedQtyRes = await db.query(
+          `UPDATE subscriptions SET ${qtyCol} = $1 WHERE id = $2 AND client_id = $3 RETURNING *`,
+          [nextQty, subscription_id, clientId]
+        );
+        await db.query('COMMIT');
+        return NextResponse.json<ApiResponse>({
+          success: true,
+          data: {
+            subscription: updatedQtyRes.rows[0],
+            cancelled_meal: meal_type,
+            action: 'decremented',
+            remaining_qty: nextQty,
+            remaining_active: true,
+          },
+        });
+      }
+
       const nextB = meal_type === 'Breakfast' ? false : Boolean(sub.subscribe_breakfast);
       const nextL = meal_type === 'Lunch' ? false : Boolean(sub.subscribe_lunch);
       const nextD = meal_type === 'Dinner' ? false : Boolean(sub.subscribe_dinner);
@@ -197,24 +227,40 @@ export async function PATCH(
          SET subscribe_breakfast = $1,
              subscribe_lunch = $2,
              subscribe_dinner = $3,
+             ${qtyCol} = 1,
              status = $4
          WHERE id = $5 AND client_id = $6
          RETURNING *`,
         [nextB, nextL, nextD, anyRemaining ? sub.status : 'cancelled', subscription_id, clientId]
       );
 
-      // Remove uncompleted deliveries for today or future for the cancelled meal
+      // Only delete future pending deliveries if no other active subscription for this client covers the meal
       const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-      await db.query(
-        `DELETE FROM daily_deliveries
-         WHERE client_id = $1 AND meal_type = $2 AND date >= $3 AND status IN ('pending', 'assigned')`,
-        [clientId, meal_type, today]
+      const mealCol = meal_type === 'Breakfast' ? 'subscribe_breakfast' : meal_type === 'Lunch' ? 'subscribe_lunch' : 'subscribe_dinner';
+      const otherActiveRes = await db.query(
+        `SELECT id FROM subscriptions
+         WHERE client_id = $1 AND id <> $2 AND status = 'active' AND end_date >= $3 AND ${mealCol} = true
+         LIMIT 1`,
+        [clientId, subscription_id, today]
       );
+
+      if (otherActiveRes.rows.length === 0) {
+        await db.query(
+          `DELETE FROM daily_deliveries
+           WHERE client_id = $1 AND meal_type = $2 AND date >= $3 AND status IN ('pending', 'assigned')`,
+          [clientId, meal_type, today]
+        );
+      }
 
       await db.query('COMMIT');
       return NextResponse.json<ApiResponse>({
         success: true,
-        data: { subscription: updated.rows[0], cancelled_meal: meal_type, remaining_active: anyRemaining },
+        data: {
+          subscription: updated.rows[0],
+          cancelled_meal: meal_type,
+          action: 'cancelled_meal',
+          remaining_active: anyRemaining,
+        },
       });
     } catch (e) {
       await db.query('ROLLBACK');

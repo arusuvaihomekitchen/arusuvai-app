@@ -52,6 +52,10 @@ export async function GET(
     const dinnerSub = currentSubs.find(s => s.subscribe_dinner) || allSubs.find(s => s.subscribe_dinner && s.status === 'active') || allSubs.find(s => s.subscribe_dinner) || null;
     const bfastSub = currentSubs.find(s => s.subscribe_breakfast) || allSubs.find(s => s.subscribe_breakfast && s.status === 'active') || allSubs.find(s => s.subscribe_breakfast) || null;
 
+    const activeLunchSubs = currentSubs.filter(s => s.subscribe_lunch);
+    const activeDinnerSubs = currentSubs.filter(s => s.subscribe_dinner);
+    const activeBfastSubs = currentSubs.filter(s => s.subscribe_breakfast);
+
     const latestActiveSub = currentSubs[0] || allSubs.find(s => s.status === 'active');
     const subscription = latestActiveSub || allSubs[0] || null;
 
@@ -109,6 +113,9 @@ export async function GET(
         lunch_sub: lunchSub,
         dinner_sub: dinnerSub,
         breakfast_sub: bfastSub,
+        active_lunch_subs: activeLunchSubs,
+        active_dinner_subs: activeDinnerSubs,
+        active_bfast_subs: activeBfastSubs,
         skips: skipsRes.rows,
         skipCounts,
         remainingSkipCounts,
@@ -134,7 +141,7 @@ export async function PATCH(
 
     const { id } = await params;
     const body = await req.json();
-    const { name, phone_number, location, pincode, gmap_link, password, delivery_note, diet_preference, diet_schedule, is_active, sub_amount, start_date, end_date, sub_status, subscribe_lunch, subscribe_dinner, subscribe_breakfast } = body;
+    const { name, phone_number, location, pincode, gmap_link, password, delivery_note, diet_preference, diet_schedule, is_active, sub_amount, start_date, end_date, sub_status, subscribe_lunch, subscribe_dinner, subscribe_breakfast, lunch_qty, dinner_qty, breakfast_qty } = body;
     if (pincode !== undefined && !pincode.trim()) {
       return NextResponse.json<ApiResponse>({ success: false, error: 'Pincode is required' }, { status: 400 });
     }
@@ -202,7 +209,7 @@ export async function PATCH(
       }
 
       // Update subscription if details are provided
-      if (sub_amount !== undefined || start_date !== undefined || end_date !== undefined || subscribe_lunch !== undefined || subscribe_dinner !== undefined || sub_status !== undefined || body.status !== undefined || body.subscription_id) {
+      if (sub_amount !== undefined || start_date !== undefined || end_date !== undefined || subscribe_lunch !== undefined || subscribe_dinner !== undefined || subscribe_breakfast !== undefined || lunch_qty !== undefined || dinner_qty !== undefined || breakfast_qty !== undefined || sub_status !== undefined || body.status !== undefined || body.subscription_id) {
         let subId = body.subscription_id;
         if (!subId) {
           const subRes = await db.query(
@@ -246,6 +253,18 @@ export async function PATCH(
           if (subscribe_breakfast !== undefined) {
             subUpdates.push(`subscribe_breakfast = $${subPlaceholderIdx++}`);
             subValues.push(!!subscribe_breakfast);
+          }
+          if (breakfast_qty !== undefined) {
+            subUpdates.push(`breakfast_qty = $${subPlaceholderIdx++}`);
+            subValues.push(Math.max(1, parseInt(String(breakfast_qty), 10) || 1));
+          }
+          if (lunch_qty !== undefined) {
+            subUpdates.push(`lunch_qty = $${subPlaceholderIdx++}`);
+            subValues.push(Math.max(1, parseInt(String(lunch_qty), 10) || 1));
+          }
+          if (dinner_qty !== undefined) {
+            subUpdates.push(`dinner_qty = $${subPlaceholderIdx++}`);
+            subValues.push(Math.max(1, parseInt(String(dinner_qty), 10) || 1));
           }
 
           if (subUpdates.length > 0) {

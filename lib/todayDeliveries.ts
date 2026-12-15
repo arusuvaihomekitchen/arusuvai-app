@@ -30,6 +30,7 @@ export interface EnrichedTodayDelivery {
   delivery_note: string | null;
   meal_choice: MealChoice;
   meal_choice_overridden_by_admin: boolean;
+  meal_qty: number;
   box_return_status: BoxReturnStatus;
   box_return_updated_at: string | null;
   has_alternative: boolean;
@@ -188,7 +189,7 @@ export async function syncAndFetchTodayDeliveries(date: string): Promise<Enriche
   }
 
   const weekday = getWeekdayNameIST(date);
-  const [deliveriesRes, menuRes] = await Promise.all([
+  const [deliveriesRes, menuRes, activeSubsRes] = await Promise.all([
     pool.query(
       `SELECT dd.*,
               u.name as client_name,
@@ -212,7 +213,7 @@ export async function syncAndFetchTodayDeliveries(date: string): Promise<Enriche
        LEFT JOIN client_meal_selections cms ON cms.client_id = dd.client_id
          AND cms.date = dd.date AND cms.meal_type = dd.meal_type
        WHERE dd.date = $1
-       ORDER BY u.location, u.name, dd.meal_type`,
+       ORDER BY u.pincode ASC NULLS LAST, u.location ASC, u.name ASC, dd.meal_type ASC`,
       [date]
     ),
     pool.query(
@@ -221,7 +222,23 @@ export async function syncAndFetchTodayDeliveries(date: string): Promise<Enriche
        WHERE day_of_week = $1`,
       [weekday]
     ),
+    pool.query(
+      `SELECT client_id, subscribe_breakfast, subscribe_lunch, subscribe_dinner,
+              COALESCE(breakfast_qty, 1) AS breakfast_qty,
+              COALESCE(lunch_qty, 1) AS lunch_qty,
+              COALESCE(dinner_qty, 1) AS dinner_qty
+       FROM subscriptions
+       WHERE status = 'active' AND start_date <= $1 AND end_date >= $1`,
+      [date]
+    ),
   ]);
+
+  const qtyMap = new Map<string, number>();
+  for (const s of activeSubsRes.rows) {
+    if (s.subscribe_breakfast) qtyMap.set(`${s.client_id}-Breakfast`, (qtyMap.get(`${s.client_id}-Breakfast`) || 0) + Number(s.breakfast_qty || 1));
+    if (s.subscribe_lunch) qtyMap.set(`${s.client_id}-Lunch`, (qtyMap.get(`${s.client_id}-Lunch`) || 0) + Number(s.lunch_qty || 1));
+    if (s.subscribe_dinner) qtyMap.set(`${s.client_id}-Dinner`, (qtyMap.get(`${s.client_id}-Dinner`) || 0) + Number(s.dinner_qty || 1));
+  }
 
   const menuMap = new Map<string, { items: string[]; alt_title: string; alt_items: string[] }>();
   for (const m of menuRes.rows) {
@@ -250,6 +267,7 @@ export async function syncAndFetchTodayDeliveries(date: string): Promise<Enriche
       effective_diet: effectiveDiet,
       meal_choice: mealChoice,
       meal_choice_overridden_by_admin: Boolean(row.meal_choice_overridden_by_admin || row.sel_admin_override),
+      meal_qty: Math.max(1, qtyMap.get(`${row.client_id}-${row.meal_type}`) || 1),
       box_return_status: (row.box_return_status || 'pending') as BoxReturnStatus,
       has_alternative: hasAlternative,
       alt_title: altTitle,

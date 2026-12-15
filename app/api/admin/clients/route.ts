@@ -154,8 +154,8 @@ export async function POST(req: NextRequest) {
       for (const sub of subsToInsert) {
         const subId = `sub_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
         await db.query(
-          `INSERT INTO subscriptions (id, client_id, type, amount, start_date, end_date, status, subscribe_lunch, subscribe_dinner, subscribe_breakfast, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10)`,
+          `INSERT INTO subscriptions (id, client_id, type, amount, start_date, end_date, status, subscribe_lunch, subscribe_dinner, subscribe_breakfast, breakfast_qty, lunch_qty, dinner_qty, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $11, $12, $13)`,
           [
             subId,
             userId,
@@ -166,6 +166,9 @@ export async function POST(req: NextRequest) {
             sub.subscribe_lunch !== false,
             sub.subscribe_dinner !== false,
             sub.subscribe_breakfast === true,
+            Math.max(1, parseInt(String(sub.breakfast_qty ?? 1), 10) || 1),
+            Math.max(1, parseInt(String(sub.lunch_qty ?? 1), 10) || 1),
+            Math.max(1, parseInt(String(sub.dinner_qty ?? 1), 10) || 1),
             session.id
           ]
         );

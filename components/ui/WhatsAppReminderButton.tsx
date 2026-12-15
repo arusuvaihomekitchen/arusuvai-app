@@ -3,7 +3,33 @@
 import React, { useState } from 'react';
 import Modal from './Modal';
 import Button from './Button';
-import { buildRenewalReminderMessage, buildWhatsAppUrl, type ReminderMessageParams } from '@/lib/whatsappUtils';
+import {
+  buildRenewalReminderMessage,
+  buildWhatsAppUrl,
+  type ReminderMessageParams,
+  type WhatsAppTemplates,
+} from '@/lib/whatsappUtils';
+
+let cachedTemplates: Partial<WhatsAppTemplates> | null = null;
+
+export function clearWhatsAppTemplateCache() {
+  cachedTemplates = null;
+}
+
+async function loadTemplates(): Promise<Partial<WhatsAppTemplates>> {
+  if (cachedTemplates) return cachedTemplates;
+  try {
+    const res = await fetch('/api/whatsapp-templates', { cache: 'no-store' });
+    const json = await res.json();
+    if (res.ok && json.success && json.data) {
+      cachedTemplates = json.data;
+      return json.data;
+    }
+  } catch {
+    // Fallback to defaults silently
+  }
+  return {};
+}
 
 interface WhatsAppReminderButtonProps {
   phone?: string | null;
@@ -21,18 +47,20 @@ export default function WhatsAppReminderButton({
   title,
 }: WhatsAppReminderButtonProps) {
   const [open, setOpen] = useState(false);
-  const [message, setMessage] = useState(() => buildRenewalReminderMessage(reminder));
+  const [message, setMessage] = useState(() => buildRenewalReminderMessage(reminder, cachedTemplates || undefined));
   const [copied, setCopied] = useState(false);
 
   const validUrl = buildWhatsAppUrl(phone, message);
   const hasPhone = Boolean(buildWhatsAppUrl(phone, 'test'));
 
-  function handleOpen(e: React.MouseEvent) {
+  async function handleOpen(e: React.MouseEvent) {
     e.stopPropagation();
     e.preventDefault();
-    setMessage(buildRenewalReminderMessage(reminder));
+    setMessage(buildRenewalReminderMessage(reminder, cachedTemplates || undefined));
     setCopied(false);
     setOpen(true);
+    const tpls = await loadTemplates();
+    setMessage(buildRenewalReminderMessage(reminder, tpls));
   }
 
   async function handleCopy() {

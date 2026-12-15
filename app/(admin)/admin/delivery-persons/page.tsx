@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Button from '@/components/ui/Button';
 import Modal from '@/components/ui/Modal';
 import CustomConfirmModal from '@/components/ui/CustomConfirmModal';
+import WhatsAppTemplatesModal from '@/components/admin/WhatsAppTemplatesModal';
 import { swrFetch, invalidateCache } from '@/lib/clientCache';
 import Link from 'next/link';
 
@@ -23,6 +24,7 @@ export default function AdminDeliveryPersonsPage() {
   const [selectedPerson, setSelectedPerson] = useState<DeliveryPerson | null>(null);
   const [editForm, setEditForm] = useState({ name: '', phone_number: '', password: '' });
   const [confirmDeactivateId, setConfirmDeactivateId] = useState<string | null>(null);
+  const [showTemplatesModal, setShowTemplatesModal] = useState(false);
 
   const load = (bypassCache = false) => {
     setLoading(true);
@@ -106,14 +108,19 @@ export default function AdminDeliveryPersonsPage() {
   return (
     <div style={{ animation: 'fadeIn 0.3s ease', maxWidth: 700, margin: '0 auto' }}>
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 20 }}>
         <div>
           <h1 style={{ fontSize: 22, fontWeight: 900, color: 'var(--color-text)', fontFamily: 'Georgia, serif', margin: 0 }}>Delivery Persons</h1>
           <p style={{ fontSize: 12, color: 'var(--color-text-light)', margin: '2px 0 0' }}>{persons.filter((p) => p.is_active).length} active</p>
         </div>
-        <Button onClick={() => setShowForm((p) => !p)}>
-          {showForm ? '✕ Cancel' : '+ Add Person'}
-        </Button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Button variant="ghost" onClick={() => setShowTemplatesModal(true)}>
+            💬 WhatsApp Messages
+          </Button>
+          <Button onClick={() => setShowForm((p) => !p)}>
+            {showForm ? '✕ Cancel' : '+ Add Person'}
+          </Button>
+        </div>
       </div>
 
       {/* Add Form */}
@@ -261,6 +268,11 @@ export default function AdminDeliveryPersonsPage() {
         message="Are you sure you want to deactivate this delivery person? They will no longer be able to log in or receive assignments."
         confirmText="Deactivate"
         variant="danger"
+      />
+
+      <WhatsAppTemplatesModal
+        open={showTemplatesModal}
+        onClose={() => setShowTemplatesModal(false)}
       />
     </div>
   );

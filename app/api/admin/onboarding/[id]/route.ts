@@ -14,13 +14,27 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     }
 
     const { id } = await params;
-    const { action, amount, start_date, end_date, password } = (await req.json()) as {
+    const body = (await req.json()) as {
       action?: 'approve' | 'reject';
+      name?: string;
+      phone_number?: string;
+      location?: string;
+      pincode?: string;
+      gmap_link?: string;
+      delivery_note?: string;
+      diet_preference?: string;
+      diet_schedule?: Record<string, string>;
+      meal_types?: string[];
+      package_name?: string;
+      breakfast_qty?: number;
+      lunch_qty?: number;
+      dinner_qty?: number;
       amount?: number;
       start_date?: string;
       end_date?: string;
       password?: string;
     };
+    const { action, amount, start_date, end_date, password } = body;
 
     if (!action || !['approve', 'reject'].includes(action)) {
       return NextResponse.json<ApiResponse>({ success: false, error: 'action must be approve or reject' }, { status: 400 });
@@ -53,34 +67,44 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       }
 
       // Approve: create client user (or reuse if phone already exists) + subscription + payment
+      const finalName = (body.name ?? reqRow.name).trim();
+      const finalPhone = (body.phone_number ?? reqRow.phone_number).trim();
+      const defaultLoc = [reqRow.address_line, reqRow.location].filter(Boolean).join(', ');
+      const fullLocation = (body.location ?? defaultLoc).trim();
+      const finalPincode = (body.pincode ?? reqRow.pincode).trim();
+      const finalGmap = body.gmap_link !== undefined ? (body.gmap_link.trim() || null) : (reqRow.gmap_link || null);
+      const finalNote = body.delivery_note !== undefined ? body.delivery_note : (reqRow.delivery_note || '');
+      const finalDietPref = body.diet_preference || reqRow.diet_preference || 'Veg';
+      const finalDietSched = JSON.stringify(body.diet_schedule ?? reqRow.diet_schedule ?? {});
+
       const existingUser = await db.query(
         `SELECT id FROM users WHERE phone_number = $1 OR username = $1 LIMIT 1`,
-        [reqRow.phone_number]
+        [finalPhone]
       );
 
       let userId: string;
-      const fullLocation = [reqRow.address_line, reqRow.location].filter(Boolean).join(', ');
       if (existingUser.rows[0]) {
         userId = existingUser.rows[0].id;
         await db.query(
           `UPDATE users
-           SET name = $1, location = $2, pincode = $3, gmap_link = $4, delivery_note = $5,
-               diet_preference = $6, diet_schedule = $7, is_active = true
-           WHERE id = $8`,
+           SET name = $1, phone_number = $2, username = $2, location = $3, pincode = $4, gmap_link = $5, delivery_note = $6,
+               diet_preference = $7, diet_schedule = $8, is_active = true
+           WHERE id = $9`,
           [
-            reqRow.name,
+            finalName,
+            finalPhone,
             fullLocation,
-            reqRow.pincode,
-            reqRow.gmap_link || null,
-            reqRow.delivery_note || '',
-            reqRow.diet_preference || 'Veg',
-            JSON.stringify(reqRow.diet_schedule || {}),
+            finalPincode,
+            finalGmap,
+            finalNote,
+            finalDietPref,
+            finalDietSched,
             userId,
           ]
         );
       } else {
         userId = `client_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
-        const rawPassword = (password && password.trim()) || reqRow.phone_number.slice(-6) || '123456';
+        const rawPassword = (password && password.trim()) || finalPhone.slice(-6) || '123456';
         const passwordHash = await bcrypt.hash(rawPassword, 10);
         await db.query(
           `INSERT INTO users (
@@ -90,17 +114,17 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
            VALUES ($1, $2, $3, 'client', $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
           [
             userId,
-            reqRow.name,
-            reqRow.phone_number,
+            finalName,
+            finalPhone,
             fullLocation,
-            reqRow.pincode,
-            reqRow.gmap_link || null,
-            reqRow.phone_number,
+            finalPincode,
+            finalGmap,
+            finalPhone,
             passwordHash,
-            reqRow.delivery_note || '',
+            finalNote,
             session.id,
-            reqRow.diet_preference || 'Veg',
-            JSON.stringify(reqRow.diet_schedule || {}),
+            finalDietPref,
+            finalDietSched,
           ]
         );
       }
@@ -110,25 +134,34 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         end_date ||
         addServiceDays(new Date(`${startStr}T12:00:00`), 25).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
       const subAmount = amount != null ? Number(amount) : Number(reqRow.estimated_amount || 0);
-      const meals: string[] = Array.isArray(reqRow.meal_types) ? reqRow.meal_types : ['Lunch'];
+      const meals: string[] = Array.isArray(body.meal_types)
+        ? body.meal_types
+        : (Array.isArray(reqRow.meal_types) ? reqRow.meal_types : ['Lunch']);
+      const bQty = Math.max(1, parseInt(String(body.breakfast_qty ?? 1), 10) || 1);
+      const lQty = Math.max(1, parseInt(String(body.lunch_qty ?? 1), 10) || 1);
+      const dQty = Math.max(1, parseInt(String(body.dinner_qty ?? 1), 10) || 1);
 
       const subId = `sub_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
       await db.query(
         `INSERT INTO subscriptions (
            id, client_id, type, amount, start_date, end_date, status,
-           subscribe_breakfast, subscribe_lunch, subscribe_dinner, created_by
+           subscribe_breakfast, subscribe_lunch, subscribe_dinner,
+           breakfast_qty, lunch_qty, dinner_qty, created_by
          )
-         VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10)`,
+         VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $11, $12, $13)`,
         [
           subId,
           userId,
-          reqRow.package_name || 'Monthly',
+          body.package_name || reqRow.package_name || 'Monthly',
           subAmount,
           startStr,
           endStr,
           meals.includes('Breakfast'),
           meals.includes('Lunch'),
           meals.includes('Dinner'),
+          bQty,
+          lQty,
+          dQty,
           session.id,
         ]
       );

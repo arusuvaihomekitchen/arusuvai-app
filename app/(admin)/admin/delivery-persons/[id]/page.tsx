@@ -30,21 +30,28 @@ export default function DeliveryPersonDetailsPage({ params }: PageProps) {
   const [person, setPerson] = useState<DeliveryPerson | null>(null);
   const [logs, setLogs] = useState<DeliveryLog[]>([]);
   const [total, setTotal] = useState(0);
-  const [filter, setFilter] = useState('this_month'); // 'this_month', 'last_month', 'all_time'
+  const [filter, setFilter] = useState('this_month'); // 'today', 'this_month', 'last_month', 'all_time', 'custom'
+  const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const [fromDate, setFromDate] = useState(todayStr);
+  const [toDate, setToDate] = useState(todayStr);
 
   useEffect(() => {
+    if (filter === 'custom' && (!fromDate || !toDate)) return;
     setLoading(true);
-    const unsub = swrFetch(`/api/admin/delivery-persons/${id}/logs?filter=${filter}`, (json) => {
+    const qs = filter === 'custom'
+      ? `filter=custom&from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}`
+      : `filter=${filter}`;
+    const unsub = swrFetch(`/api/admin/delivery-persons/${id}/logs?${qs}`, (json) => {
       if (json.success) {
         setPerson(json.data.person);
         setLogs(json.data.logs);
         setTotal(json.data.totalDeliveries);
       }
       setLoading(false);
-    }, { bypassCache: true }); // Always bypass cache for logs to ensure freshness when switching filters
+    }, { bypassCache: true });
 
     return unsub;
-  }, [id, filter]);
+  }, [id, filter, fromDate, toDate]);
 
   if (loading && !person) {
     return <div style={{ textAlign: 'center', padding: 50, color: 'var(--color-text-light)' }}>Loading details…</div>;
@@ -76,7 +83,7 @@ export default function DeliveryPersonDetailsPage({ params }: PageProps) {
             </p>
           </div>
           
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <select 
               value={filter} 
               onChange={(e) => setFilter(e.target.value)}
@@ -85,10 +92,30 @@ export default function DeliveryPersonDetailsPage({ params }: PageProps) {
                 fontSize: 13, fontWeight: 600, color: 'var(--color-text)', background: 'white', cursor: 'pointer'
               }}
             >
+              <option value="today">Today</option>
               <option value="this_month">This Month</option>
               <option value="last_month">Previous Month</option>
               <option value="all_time">All Time</option>
+              <option value="custom">Custom Date Range</option>
             </select>
+
+            {filter === 'custom' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <input
+                  type="date"
+                  value={fromDate}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  style={{ padding: '7px 10px', borderRadius: 8, border: '1.5px solid var(--color-border)', fontSize: 12.5, background: 'white' }}
+                />
+                <span style={{ fontSize: 12, color: 'var(--color-text-muted)', fontWeight: 700 }}>to</span>
+                <input
+                  type="date"
+                  value={toDate}
+                  onChange={(e) => setToDate(e.target.value)}
+                  style={{ padding: '7px 10px', borderRadius: 8, border: '1.5px solid var(--color-border)', fontSize: 12.5, background: 'white' }}
+                />
+              </div>
+            )}
             
             <div style={{ background: '#EBF5EB', padding: '10px 16px', borderRadius: 12, border: '1.5px solid #C8D8C8', textAlign: 'center' }}>
               <div style={{ fontSize: 22, fontWeight: 900, color: '#2C5E2E', lineHeight: 1 }}>{total}</div>

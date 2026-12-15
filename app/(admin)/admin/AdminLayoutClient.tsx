@@ -9,7 +9,9 @@ const adminTabs = [
   { href: '/admin/clients',               label: 'nav.clients',  icon: '👥' },
   { href: '/admin/delivery-persons',      label: 'nav.delivery', icon: '🛵' },
   { href: '/admin/packages',              label: 'nav.packages', icon: '🏷️' },
+  { href: '/admin/pricing',               label: 'Service Areas', icon: '📍' },
   { href: '/admin/weekly-menu',           label: 'nav.menu',     icon: '🍛' },
+  { href: '/admin/box-returns',           label: 'Box Returns',  icon: '📥' },
   { href: '/admin/undelivered',           label: 'Undelivered',  icon: '⚠️' },
   { href: '/admin/specials',              label: 'Specials',     icon: '🌟' },
 ];

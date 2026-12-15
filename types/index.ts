@@ -63,6 +63,9 @@ export interface Subscription {
   subscribe_lunch?: boolean;
   subscribe_dinner?: boolean;
   subscribe_breakfast?: boolean;
+  lunch_qty?: number;
+  dinner_qty?: number;
+  breakfast_qty?: number;
   // computed on client:
   total_service_days?: number;
   remaining_service_days?: number;
@@ -107,6 +110,7 @@ export interface DailyDelivery {
   diet_override?: string | null;
   meal_choice?: MealChoice;
   meal_choice_overridden_by_admin?: boolean;
+  meal_qty?: number;
   box_return_status?: BoxReturnStatus;
   box_return_updated_at?: string | null;
 }

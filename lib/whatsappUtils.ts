@@ -32,30 +32,78 @@ function formatReadableDate(dateStr?: string | null): string {
   });
 }
 
+export interface WhatsAppTemplates {
+  whatsapp_reminder_template: string;
+  whatsapp_expired_template: string;
+  whatsapp_delivered_template: string;
+}
+
+export const DEFAULT_WHATSAPP_TEMPLATES: WhatsAppTemplates = {
+  whatsapp_reminder_template:
+    'Hello {name}, your {plan} subscription has {days} left and is ending on {end_date}. Please contact us for renewal. Thank you - Arusuvai.',
+  whatsapp_expired_template:
+    'Hello {name}, your {plan} subscription ended on {end_date}. Please contact us to renew your plan. Thank you - Arusuvai.',
+  whatsapp_delivered_template:
+    'Hello {name}, your {meal} food from Arusuvai has been delivered! Enjoy your meal.',
+};
+
+function applyTemplate(template: string, vars: Record<string, string>): string {
+  return template.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '');
+}
+
 /**
- * Generates a simple English WhatsApp renewal reminder message with client name & date info.
+ * Generates an English WhatsApp renewal reminder message using optional Admin-configured templates.
  */
-export function buildRenewalReminderMessage({
-  name,
-  mealType = 'meal',
-  daysLeft,
-  endDate,
-  mealsSummary,
-  isExpired = false,
-}: ReminderMessageParams): string {
+export function buildRenewalReminderMessage(
+  {
+    name,
+    mealType = 'meal',
+    daysLeft,
+    endDate,
+    mealsSummary,
+    isExpired = false,
+  }: ReminderMessageParams,
+  templates?: Partial<WhatsAppTemplates>
+): string {
   const formattedEnd = formatReadableDate(endDate);
   const planLabel = mealsSummary ? `(${mealsSummary})` : mealType === 'All' ? 'meal' : `${mealType} meal`;
 
   if (isExpired) {
-    return `Hello ${name}, your ${planLabel} subscription ended on ${formattedEnd}. Please contact us to renew your plan. Thank you - Arusuvai.`;
+    const tpl = templates?.whatsapp_expired_template?.trim() || DEFAULT_WHATSAPP_TEMPLATES.whatsapp_expired_template;
+    return applyTemplate(tpl, {
+      name,
+      plan: planLabel,
+      meal: mealType,
+      days: '0 days',
+      end_date: formattedEnd,
+    });
   }
 
   if (typeof daysLeft === 'number' && daysLeft >= 0) {
     const dayWord = daysLeft === 1 ? '1 day' : `${daysLeft} days`;
-    return `Hello ${name}, your ${planLabel} subscription has ${dayWord} left and is ending on ${formattedEnd}. Please contact us for renewal. Thank you - Arusuvai.`;
+    const tpl = templates?.whatsapp_reminder_template?.trim() || DEFAULT_WHATSAPP_TEMPLATES.whatsapp_reminder_template;
+    return applyTemplate(tpl, {
+      name,
+      plan: planLabel,
+      meal: mealType,
+      days: dayWord,
+      end_date: formattedEnd,
+    });
   }
 
   return `Hello ${name}, your ${planLabel} subscription is ending on ${formattedEnd}. Please contact us for renewal. Thank you - Arusuvai.`;
+}
+
+/**
+ * Generates a delivery confirmation WhatsApp message for the customer after delivery.
+ */
+export function buildDeliveredNotificationMessage(
+  name: string,
+  meal: string,
+  template?: string
+): string {
+  const tpl = template?.trim() || DEFAULT_WHATSAPP_TEMPLATES.whatsapp_delivered_template;
+  return applyTemplate(tpl, { name, meal });
 }
 
 /**

@@ -51,7 +51,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [subToDelete, setSubToDelete] = useState<any | null>(null);
   const [deletingSub, setDeletingSub] = useState(false);
-  const [mealToCancel, setMealToCancel] = useState<{ sub: any; meal: 'Breakfast' | 'Lunch' | 'Dinner' } | null>(null);
+  const [mealToCancel, setMealToCancel] = useState<{ sub: any; meal: 'Breakfast' | 'Lunch' | 'Dinner'; currentQty: number } | null>(null);
   const [cancellingMeal, setCancellingMeal] = useState(false);
   const [selectedPayment, setSelectedPayment] = useState<PaymentRecord | null>(null);
 
@@ -64,6 +64,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   const [renewForm, setRenewForm] = useState({
     amount: '', start_date: '', end_date: '',
     subscribe_breakfast: false, subscribe_lunch: true, subscribe_dinner: false,
+    breakfast_qty: 1, lunch_qty: 1, dinner_qty: 1,
   });
 
   const [editForm, setEditForm] = useState({
@@ -73,6 +74,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
     sub_amount: '', start_date: '', end_date: '',
     sub_status: 'active',
     subscribe_breakfast: false, subscribe_lunch: true, subscribe_dinner: true,
+    breakfast_qty: 1, lunch_qty: 1, dinner_qty: 1,
     diet_preference: 'Veg',
     diet_schedule: defaultMixSchedule() as DietSchedule,
   });
@@ -165,6 +167,9 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         subscribe_breakfast: b,
         subscribe_lunch: l,
         subscribe_dinner: d,
+        breakfast_qty: 1,
+        lunch_qty: 1,
+        dinner_qty: 1,
       });
     } else if (preselectedMeal === 'Dinner') {
       setSelectedRenewPkgId('custom');
@@ -175,6 +180,9 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         subscribe_breakfast: false,
         subscribe_lunch: false,
         subscribe_dinner: true,
+        breakfast_qty: 1,
+        lunch_qty: 1,
+        dinner_qty: 1,
       });
     } else if (preselectedMeal === 'Lunch') {
       setSelectedRenewPkgId('custom');
@@ -185,6 +193,9 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         subscribe_breakfast: false,
         subscribe_lunch: true,
         subscribe_dinner: false,
+        breakfast_qty: 1,
+        lunch_qty: 1,
+        dinner_qty: 1,
       });
     } else {
       const firstPkg = packages[0];
@@ -199,6 +210,9 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
           subscribe_breakfast: false,
           subscribe_lunch: true,
           subscribe_dinner: false,
+          breakfast_qty: 1,
+          lunch_qty: 1,
+          dinner_qty: 1,
         });
       }
     }
@@ -242,6 +256,9 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       subscribe_breakfast: s?.subscribe_breakfast === true,
       subscribe_lunch: s?.subscribe_lunch !== false,
       subscribe_dinner: s?.subscribe_dinner !== false,
+      breakfast_qty: Number(s?.breakfast_qty ?? 1) || 1,
+      lunch_qty: Number(s?.lunch_qty ?? 1) || 1,
+      dinner_qty: Number(s?.dinner_qty ?? 1) || 1,
       diet_preference: c.diet_preference || 'Veg',
       diet_schedule: (c.diet_schedule && Object.keys(c.diet_schedule).length > 0) ? c.diet_schedule : defaultMixSchedule(),
     });
@@ -261,6 +278,9 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       subscribe_breakfast: s.subscribe_breakfast === true,
       subscribe_lunch: s.subscribe_lunch === true,
       subscribe_dinner: s.subscribe_dinner === true,
+      breakfast_qty: Number(s.breakfast_qty ?? 1) || 1,
+      lunch_qty: Number(s.lunch_qty ?? 1) || 1,
+      dinner_qty: Number(s.dinner_qty ?? 1) || 1,
     }));
   }
 
@@ -439,6 +459,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         body: JSON.stringify({
           subscription_id: mealToCancel.sub.id,
           meal_type: mealToCancel.meal,
+          decrement_qty: mealToCancel.currentQty > 1,
         }),
       });
       const json = await res.json();
@@ -655,6 +676,11 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                 <span style={{ fontWeight: 800, fontSize: 13, color: '#166534', display: 'flex', alignItems: 'center', gap: 6 }}>
                   🍱 Lunch Package
+                  {lunchSub && Number(lunchSub.lunch_qty || 1) > 1 && (
+                    <span style={{ fontSize: 10.5, fontWeight: 800, background: '#FEF3C7', color: '#92400E', border: '1px solid #FDE68A', padding: '1px 7px', borderRadius: 999 }}>
+                      ×{lunchSub.lunch_qty} Boxes
+                    </span>
+                  )}
                 </span>
                 <div>
                   {lunchSub ? (
@@ -713,11 +739,11 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                       {lunchStatus === 'active' && (
                         <button
                           type="button"
-                          onClick={() => setMealToCancel({ sub: lunchSub, meal: 'Lunch' })}
-                          title="Cancel only Lunch (keeps other meals active)"
+                          onClick={() => setMealToCancel({ sub: lunchSub, meal: 'Lunch', currentQty: Number(lunchSub.lunch_qty || 1) || 1 })}
+                          title={Number(lunchSub.lunch_qty || 1) > 1 ? `Reduce Lunch from ${lunchSub.lunch_qty} to ${Number(lunchSub.lunch_qty) - 1}` : 'Cancel only Lunch (keeps other meals active)'}
                           style={{ background: 'white', border: '1px solid #FDBA74', color: '#C2410C', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
                         >
-                          ✕ Cancel Meal
+                          {Number(lunchSub.lunch_qty || 1) > 1 ? '✕ Cancel 1 Lunch' : '✕ Cancel Meal'}
                         </button>
                       )}
                       <button
@@ -756,6 +782,11 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                 <span style={{ fontWeight: 800, fontSize: 13, color: '#7E22CE', display: 'flex', alignItems: 'center', gap: 6 }}>
                   🌙 Dinner Package
+                  {dinnerSub && Number(dinnerSub.dinner_qty || 1) > 1 && (
+                    <span style={{ fontSize: 10.5, fontWeight: 800, background: '#FEF3C7', color: '#92400E', border: '1px solid #FDE68A', padding: '1px 7px', borderRadius: 999 }}>
+                      ×{dinnerSub.dinner_qty} Boxes
+                    </span>
+                  )}
                 </span>
                 <div>
                   {dinnerSub ? (
@@ -814,11 +845,11 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                       {dinnerStatus === 'active' && (
                         <button
                           type="button"
-                          onClick={() => setMealToCancel({ sub: dinnerSub, meal: 'Dinner' })}
-                          title="Cancel only Dinner (keeps other meals active)"
+                          onClick={() => setMealToCancel({ sub: dinnerSub, meal: 'Dinner', currentQty: Number(dinnerSub.dinner_qty || 1) || 1 })}
+                          title={Number(dinnerSub.dinner_qty || 1) > 1 ? `Reduce Dinner from ${dinnerSub.dinner_qty} to ${Number(dinnerSub.dinner_qty) - 1}` : 'Cancel only Dinner (keeps other meals active)'}
                           style={{ background: 'white', border: '1px solid #FDBA74', color: '#C2410C', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
                         >
-                          ✕ Cancel Meal
+                          {Number(dinnerSub.dinner_qty || 1) > 1 ? '✕ Cancel 1 Dinner' : '✕ Cancel Meal'}
                         </button>
                       )}
                       <button
@@ -856,7 +887,14 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                 borderRadius: 14, padding: '12px 14px',
               }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                  <span style={{ fontWeight: 800, fontSize: 13, color: '#B45309' }}>🍳 Breakfast Package</span>
+                  <span style={{ fontWeight: 800, fontSize: 13, color: '#B45309', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    🍳 Breakfast Package
+                    {Number(bfastSub.breakfast_qty || 1) > 1 && (
+                      <span style={{ fontSize: 10.5, fontWeight: 800, background: '#FEF3C7', color: '#92400E', border: '1px solid #FDE68A', padding: '1px 7px', borderRadius: 999 }}>
+                        ×{bfastSub.breakfast_qty} Boxes
+                      </span>
+                    )}
+                  </span>
                   <Badge variant={bfastStatus === 'active' ? 'active' : bfastStatus === 'not_started' ? 'not_started' : 'expired'}>
                     {bfastStatus === 'active' ? 'Active' : bfastStatus === 'not_started' ? 'Not Started' : 'Expired'}
                   </Badge>
@@ -868,11 +906,11 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                     {bfastStatus === 'active' && (
                       <button
                         type="button"
-                        onClick={() => setMealToCancel({ sub: bfastSub, meal: 'Breakfast' })}
-                        title="Cancel only Breakfast (keeps other meals active)"
+                        onClick={() => setMealToCancel({ sub: bfastSub, meal: 'Breakfast', currentQty: Number(bfastSub.breakfast_qty || 1) || 1 })}
+                        title="Cancel Breakfast box / meal"
                         style={{ background: 'white', border: '1px solid #FDBA74', color: '#C2410C', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
                       >
-                        ✕ Cancel Meal
+                        {Number(bfastSub.breakfast_qty || 1) > 1 ? '✕ Cancel 1 Breakfast' : '✕ Cancel Meal'}
                       </button>
                     )}
                     <button
@@ -887,6 +925,48 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                 </div>
               </div>
             )}
+
+            {/* Additional parallel active Lunch/Dinner/Breakfast subscriptions (if client has 2-3 separate rows) */}
+            {([
+              ...(data.active_lunch_subs || []).slice(1).map((s: any) => ({ sub: s, meal: 'Lunch' as const })),
+              ...(data.active_dinner_subs || []).slice(1).map((s: any) => ({ sub: s, meal: 'Dinner' as const })),
+              ...(data.active_bfast_subs || []).slice(1).map((s: any) => ({ sub: s, meal: 'Breakfast' as const })),
+            ]).map(({ sub: extraSub, meal }) => {
+              const qtyKey = meal === 'Breakfast' ? 'breakfast_qty' : meal === 'Lunch' ? 'lunch_qty' : 'dinner_qty';
+              const q = Number(extraSub[qtyKey] || 1) || 1;
+              return (
+                <div
+                  key={`${extraSub.id}-${meal}`}
+                  style={{
+                    background: '#F0FDF4', border: '1.5px dashed #86EFAC',
+                    borderRadius: 12, padding: '10px 14px',
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 12,
+                  }}
+                >
+                  <div>
+                    <strong>Additional {meal} Plan</strong> {q > 1 ? `(×${q} Boxes)` : ''} · ₹{Number(extraSub.amount).toLocaleString('en-IN')} ·{' '}
+                    {new Date(extraSub.start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} –{' '}
+                    {new Date(extraSub.end_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      onClick={() => setMealToCancel({ sub: extraSub, meal, currentQty: q })}
+                      style={{ background: 'white', border: '1px solid #FDBA74', color: '#C2410C', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      {q > 1 ? `✕ Cancel 1 ${meal}` : '✕ Cancel Meal'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSubToDelete(extraSub)}
+                      style={{ background: 'white', border: '1px solid #FCA5A5', color: '#DC2626', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      🗑️ Delete
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -1210,6 +1290,27 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
             </label>
           </div>
         )}
+        {/* Box Quantities */}
+        <div style={{ display: 'flex', gap: 12, marginTop: 10, marginBottom: 12, flexWrap: 'wrap' }}>
+          {renewForm.subscribe_breakfast && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700 }}>
+              Breakfast Qty:
+              <input type="number" min={1} max={10} value={renewForm.breakfast_qty} onChange={(e) => setRenewForm(f => ({ ...f, breakfast_qty: Math.max(1, parseInt(e.target.value || '1', 10)) }))} style={{ width: 52, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--color-border)' }} />
+            </label>
+          )}
+          {renewForm.subscribe_lunch && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700 }}>
+              Lunch Qty:
+              <input type="number" min={1} max={10} value={renewForm.lunch_qty} onChange={(e) => setRenewForm(f => ({ ...f, lunch_qty: Math.max(1, parseInt(e.target.value || '1', 10)) }))} style={{ width: 52, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--color-border)' }} />
+            </label>
+          )}
+          {renewForm.subscribe_dinner && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700 }}>
+              Dinner Qty:
+              <input type="number" min={1} max={10} value={renewForm.dinner_qty} onChange={(e) => setRenewForm(f => ({ ...f, dinner_qty: Math.max(1, parseInt(e.target.value || '1', 10)) }))} style={{ width: 52, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--color-border)' }} />
+            </label>
+          )}
+        </div>
         {renewForm.start_date && renewForm.end_date && (
           <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-primary)', marginBottom: 12 }}>
             {countServiceDays(new Date(renewForm.start_date), new Date(renewForm.end_date))} service days
@@ -1358,7 +1459,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
             </div>
           )}
 
-          {/* Checkboxes */}
+          {/* Checkboxes & Box Quantities */}
           <div style={{ display: 'flex', gap: 16, marginTop: 12, flexWrap: 'wrap' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--color-text)', cursor: 'pointer' }}>
               <input
@@ -1366,7 +1467,10 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                 checked={editForm.subscribe_breakfast}
                 onChange={(e) => setEditForm((f) => ({ ...f, subscribe_breakfast: e.target.checked }))}
               />
-              Subscribe Breakfast 🍳
+              Breakfast 🍳
+              {editForm.subscribe_breakfast && (
+                <input type="number" min={1} max={10} value={editForm.breakfast_qty} onChange={(e) => setEditForm(f => ({ ...f, breakfast_qty: Math.max(1, parseInt(e.target.value || '1', 10)) }))} style={{ width: 46, padding: '2px 6px', borderRadius: 6, border: '1px solid var(--color-border)', fontSize: 12 }} />
+              )}
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--color-text)', cursor: 'pointer' }}>
               <input
@@ -1374,7 +1478,10 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                 checked={editForm.subscribe_lunch}
                 onChange={(e) => setEditForm((f) => ({ ...f, subscribe_lunch: e.target.checked }))}
               />
-              Subscribe Lunch 🍱
+              Lunch 🍱
+              {editForm.subscribe_lunch && (
+                <input type="number" min={1} max={10} value={editForm.lunch_qty} onChange={(e) => setEditForm(f => ({ ...f, lunch_qty: Math.max(1, parseInt(e.target.value || '1', 10)) }))} style={{ width: 46, padding: '2px 6px', borderRadius: 6, border: '1px solid var(--color-border)', fontSize: 12 }} />
+              )}
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--color-text)', cursor: 'pointer' }}>
               <input
@@ -1382,7 +1489,10 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                 checked={editForm.subscribe_dinner}
                 onChange={(e) => setEditForm((f) => ({ ...f, subscribe_dinner: e.target.checked }))}
               />
-              Subscribe Dinner 🌙
+              Dinner 🌙
+              {editForm.subscribe_dinner && (
+                <input type="number" min={1} max={10} value={editForm.dinner_qty} onChange={(e) => setEditForm(f => ({ ...f, dinner_qty: Math.max(1, parseInt(e.target.value || '1', 10)) }))} style={{ width: 46, padding: '2px 6px', borderRadius: 6, border: '1px solid var(--color-border)', fontSize: 12 }} />
+              )}
             </label>
           </div>
         </div>
@@ -1491,9 +1601,15 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         open={!!mealToCancel}
         onClose={() => setMealToCancel(null)}
         onConfirm={handleCancelSingleMeal}
-        title={`Cancel Only ${mealToCancel?.meal || ''}`}
-        message={mealToCancel ? `Cancel only ${mealToCancel.meal} from this subscription for ${client.name}? Other active meals in the plan will keep running normally, and pending ${mealToCancel.meal} deliveries from today onward will be removed.` : ''}
-        confirmText={`Cancel ${mealToCancel?.meal || 'Meal'}`}
+        title={mealToCancel && mealToCancel.currentQty > 1 ? `Cancel 1 ${mealToCancel.meal} Box` : `Cancel Only ${mealToCancel?.meal || ''}`}
+        message={
+          mealToCancel
+            ? mealToCancel.currentQty > 1
+              ? `Reduce ${mealToCancel.meal} boxes from ${mealToCancel.currentQty} to ${mealToCancel.currentQty - 1} for ${client.name}? The remaining ${mealToCancel.currentQty - 1} ${mealToCancel.meal} box(es) will stay active.`
+              : `Cancel only ${mealToCancel.meal} from this subscription for ${client.name}? Other active meals in the plan will keep running normally, and pending ${mealToCancel.meal} deliveries from today onward will be removed.`
+            : ''
+        }
+        confirmText={mealToCancel && mealToCancel.currentQty > 1 ? `Cancel 1 ${mealToCancel.meal}` : `Cancel ${mealToCancel?.meal || 'Meal'}`}
         cancelText="Keep Meal"
         variant="danger"
         loading={cancellingMeal}

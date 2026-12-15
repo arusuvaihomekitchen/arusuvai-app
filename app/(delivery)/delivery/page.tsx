@@ -3,6 +3,9 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Badge from '@/components/ui/Badge';
+import Modal from '@/components/ui/Modal';
+import Button from '@/components/ui/Button';
+import { buildDeliveredNotificationMessage, buildWhatsAppUrl } from '@/lib/whatsappUtils';
 import type { BoxReturnStatus, DailyDelivery } from '@/types';
 
 type RiderDelivery = DailyDelivery & {
@@ -10,7 +13,28 @@ type RiderDelivery = DailyDelivery & {
   skip_status?: string;
   skip_req_id?: string;
   selected_meal_label?: string;
+  meal_qty?: number;
 };
+
+function extractStopLocation(d: RiderDelivery): string {
+  if (d.gmap_link) {
+    const coordMatch = d.gmap_link.match(/(-?\d+\.\d+),\s*(-?\d+\.\d+)/);
+    if (coordMatch) return `${coordMatch[1]},${coordMatch[2]}`;
+  }
+  return [d.location, d.pincode, 'Chennai'].filter(Boolean).join(', ');
+}
+
+function buildMultiStopRouteUrl(stops: RiderDelivery[]): string | null {
+  if (stops.length === 0) return null;
+  const points = stops.slice(0, 10).map(extractStopLocation).filter(Boolean);
+  if (points.length === 0) return null;
+  if (points.length === 1) {
+    return stops[0].gmap_link || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(points[0])}`;
+  }
+  const dest = points[points.length - 1];
+  const waypoints = points.slice(0, -1).join('|');
+  return `https://www.google.com/maps/dir/?api=1&waypoints=${encodeURIComponent(waypoints)}&destination=${encodeURIComponent(dest)}&travelmode=two-wheeler`;
+}
 
 type MealTab = 'Breakfast' | 'Lunch' | 'Dinner';
 
@@ -35,6 +59,14 @@ export default function DeliveryTodayPage() {
   const [updating, setUpdating] = useState<string | null>(null);
   const [personName, setPersonName] = useState('');
   const [signingOut, setSigningOut] = useState(false);
+  const [confirmDeliveryTarget, setConfirmDeliveryTarget] = useState<RiderDelivery | null>(null);
+  const [deliveredTpl, setDeliveredTpl] = useState<string | undefined>(undefined);
+  const [postDeliveryNotify, setPostDeliveryNotify] = useState<{
+    name: string;
+    phone?: string | null;
+    meal: string;
+    message: string;
+  } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -53,17 +85,30 @@ export default function DeliveryTodayPage() {
     setDate(dateStr(d));
   }
 
-  // Get name from cookie
+  // Get name & delivery WhatsApp template
   useEffect(() => {
     fetch('/api/auth/me').then((r) => {
       if (r.ok) r.json().then((d) => setPersonName(d.data?.name ?? ''));
     }).catch(() => {});
+    fetch('/api/whatsapp-templates', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((res) => {
+        if (res.success && res.data?.whatsapp_delivered_template) {
+          setDeliveredTpl(res.data.whatsapp_delivered_template);
+        }
+      })
+      .catch(() => {});
   }, []);
 
-  async function markStatus(id: string, status: 'delivered' | 'not_available' | 'assigned', currentBox?: BoxReturnStatus) {
+  async function markStatus(
+    id: string,
+    status: 'delivered' | 'not_available' | 'assigned',
+    currentBox?: BoxReturnStatus,
+    targetRow?: RiderDelivery
+  ) {
     setUpdating(id);
     const boxStatus = boxDrafts[id] || currentBox || 'pending';
-    await fetch(`/api/delivery/deliveries/${id}`, {
+    const res = await fetch(`/api/delivery/deliveries/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -73,7 +118,19 @@ export default function DeliveryTodayPage() {
       }),
     });
     setUpdating(null);
-    load();
+    await load();
+    if (res.ok && status === 'delivered' && targetRow) {
+      setPostDeliveryNotify({
+        name: targetRow.client_name || 'Customer',
+        phone: targetRow.phone_number,
+        meal: targetRow.meal_type,
+        message: buildDeliveredNotificationMessage(
+          targetRow.client_name || 'Customer',
+          targetRow.meal_type,
+          deliveredTpl
+        ),
+      });
+    }
   }
 
   async function updateBoxOnly(id: string, box_return_status: BoxReturnStatus) {
@@ -202,10 +259,28 @@ export default function DeliveryTodayPage() {
             {toDeliver.length > 0 && (
               <>
                 <div style={{
-                  fontSize: 11, fontWeight: 700, color: 'var(--color-text-muted)',
-                  textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 10,
+                  display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+                  marginBottom: 10,
                 }}>
-                  To Deliver — {toDeliver.length} remaining
+                  <div style={{
+                    fontSize: 11, fontWeight: 700, color: 'var(--color-text-muted)',
+                    textTransform: 'uppercase', letterSpacing: '0.08em',
+                  }}>
+                    To Deliver — {toDeliver.length} remaining (Route Order)
+                  </div>
+                  {buildMultiStopRouteUrl(toDeliver) && (
+                    <a
+                      href={buildMultiStopRouteUrl(toDeliver)!}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{
+                        padding: '5px 10px', borderRadius: 8, background: '#EFF6FF', border: '1px solid #BFDBFE',
+                        color: '#1D4ED8', fontSize: 11.5, fontWeight: 700, textDecoration: 'none',
+                      }}
+                    >
+                      🗺️ Open Full Route ({Math.min(toDeliver.length, 10)} stops)
+                    </a>
+                  )}
                 </div>
                 {toDeliver.map((d, idx) => (
                   <div key={d.id} style={{
@@ -216,6 +291,14 @@ export default function DeliveryTodayPage() {
                       <div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                           <span style={{ fontSize: 16, fontWeight: 800, color: 'var(--color-text)' }}>{d.client_name}</span>
+                          {(d.meal_qty || 1) > 1 && (
+                            <span style={{
+                              fontSize: 10.5, fontWeight: 800, padding: '2px 7px', borderRadius: 4,
+                              background: '#FEF3C7', color: '#92400E', border: '1px solid #FDE68A',
+                            }}>
+                              ×{d.meal_qty} Boxes
+                            </span>
+                          )}
                           <span style={{
                             fontSize: 10, fontWeight: 800, padding: '2px 6px', borderRadius: 4,
                             background: (d.effective_diet || d.diet_override || d.diet_preference) === 'Non-Veg' ? '#FEF2F2' : '#F0FDF4',
@@ -303,7 +386,7 @@ export default function DeliveryTodayPage() {
 
                     <div style={{ display: 'flex', gap: 8 }}>
                       <button
-                        onClick={() => markStatus(d.id, 'delivered', d.box_return_status)}
+                        onClick={() => setConfirmDeliveryTarget(d)}
                         disabled={updating === d.id}
                         style={{
                           flex: 2, padding: '11px',
@@ -416,6 +499,115 @@ export default function DeliveryTodayPage() {
           </>
         )}
       </main>
+
+      {/* Delivery Confirmation Warning Modal */}
+      <Modal
+        open={confirmDeliveryTarget !== null}
+        onClose={() => !updating && setConfirmDeliveryTarget(null)}
+        maxWidth={420}
+      >
+        {confirmDeliveryTarget && (
+          <div>
+            <h3 style={{ fontSize: 18, fontWeight: 800, color: '#92400E', margin: '0 0 8px' }}>
+              ⚠️ Confirm Delivery
+            </h3>
+            <p style={{ fontSize: 13.5, color: 'var(--color-text)', lineHeight: 1.5, margin: '0 0 12px' }}>
+              Mark <strong>{confirmDeliveryTarget.meal_type}</strong>
+              {(confirmDeliveryTarget.meal_qty || 1) > 1 ? ` (×${confirmDeliveryTarget.meal_qty} Boxes)` : ''} for{' '}
+              <strong>{confirmDeliveryTarget.client_name}</strong> as <strong>Delivered</strong>?
+            </p>
+            <div style={{
+              background: '#F8FAFC', border: '1px solid var(--color-border)', borderRadius: 10,
+              padding: '8px 12px', fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 16,
+            }}>
+              📦 Box return status:{' '}
+              <strong>
+                {(boxDrafts[confirmDeliveryTarget.id] || confirmDeliveryTarget.box_return_status || 'pending') === 'returned'
+                  ? '✓ Returned'
+                  : (boxDrafts[confirmDeliveryTarget.id] || confirmDeliveryTarget.box_return_status || 'pending') === 'not_returned'
+                  ? '✕ Not Returned'
+                  : '⏳ Pending'}
+              </strong>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Button
+                type="button"
+                variant="ghost"
+                fullWidth
+                disabled={updating === confirmDeliveryTarget.id}
+                onClick={() => setConfirmDeliveryTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                fullWidth
+                loading={updating === confirmDeliveryTarget.id}
+                onClick={async () => {
+                  const target = confirmDeliveryTarget;
+                  setConfirmDeliveryTarget(null);
+                  await markStatus(target.id, 'delivered', target.box_return_status, target);
+                }}
+              >
+                OK, Mark Delivered
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Post-Delivery Customer WhatsApp Notification Modal */}
+      <Modal
+        open={postDeliveryNotify !== null}
+        onClose={() => setPostDeliveryNotify(null)}
+        maxWidth={440}
+      >
+        {postDeliveryNotify && (() => {
+          const waHref = buildWhatsAppUrl(postDeliveryNotify.phone, postDeliveryNotify.message);
+          return (
+            <div>
+              <h3 style={{ fontSize: 18, fontWeight: 800, color: '#166534', margin: '0 0 6px' }}>
+                ✅ Delivery Marked! Notify Customer
+              </h3>
+              <p style={{ fontSize: 12.5, color: 'var(--color-text-muted)', margin: '0 0 12px' }}>
+                Send WhatsApp delivery update to <strong>{postDeliveryNotify.name}</strong> ({postDeliveryNotify.phone || 'No phone'}):
+              </p>
+              <textarea
+                rows={3}
+                value={postDeliveryNotify.message}
+                onChange={(e) => setPostDeliveryNotify({ ...postDeliveryNotify, message: e.target.value })}
+                style={{
+                  width: '100%', padding: '10px 12px', borderRadius: 10,
+                  border: '1.5px solid var(--color-border)', fontSize: 13, lineHeight: 1.45,
+                  fontFamily: 'inherit', marginBottom: 14, boxSizing: 'border-box', resize: 'vertical',
+                }}
+              />
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setPostDeliveryNotify(null)}>
+                  Skip / Done
+                </Button>
+                {waHref && (
+                  <a
+                    href={waHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setPostDeliveryNotify(null)}
+                    style={{
+                      display: 'inline-flex', alignItems: 'center', gap: 6,
+                      padding: '9px 16px', borderRadius: 10,
+                      background: '#16A34A', color: 'white',
+                      fontSize: 13, fontWeight: 700, textDecoration: 'none',
+                    }}
+                  >
+                    💬 Open WhatsApp &amp; Send →
+                  </a>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
     </div>
   );
 }

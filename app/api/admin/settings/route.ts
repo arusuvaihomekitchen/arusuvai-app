@@ -1,8 +1,13 @@
 import { NextResponse } from 'next/server';
 import pool from '@/lib/db';
+import { getSession } from '@/lib/session';
 
 export async function GET() {
   try {
+    const session = await getSession();
+    if (!session || session.role !== 'admin') {
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
     const { rows } = await pool.query('SELECT setting_key, setting_value FROM site_settings');
     const settings = rows.reduce((acc, row) => {
       acc[row.setting_key] = row.setting_value;
@@ -18,6 +23,10 @@ export async function GET() {
 
 export async function PUT(request: Request) {
   try {
+    const session = await getSession();
+    if (!session || session.role !== 'admin') {
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
     const { settings } = await request.json();
     if (!settings || typeof settings !== 'object') {
       return NextResponse.json({ success: false, error: 'Invalid payload' }, { status: 400 });

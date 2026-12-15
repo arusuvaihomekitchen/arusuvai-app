@@ -90,6 +90,10 @@ function OnboardFormInner() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
+    if (!name.trim() || !phone.trim() || !location.trim() || !pincode.trim() || !gmapLink.trim()) {
+      setError('Please enter your name, phone number, delivery area, pincode, and Google Maps link.');
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await fetch('/api/public/onboard', {
@@ -188,10 +192,10 @@ function OnboardFormInner() {
             ← Back to Subscription Plans
           </Link>
           <h1 style={{ fontSize: 30, fontWeight: 800, color: '#1A2E1A', margin: '10px 0 6px', fontFamily: 'Georgia, serif' }}>
-            Customer Meal Onboarding
+            Start Your Homely Meal Plan
           </h1>
           <p style={{ fontSize: 14, color: '#5C6E5C', margin: 0 }}>
-            Enter your delivery location, select your food preference, and pick your Veg / Non-Veg days (Mon–Sat). No online payment required here — we confirm on WhatsApp.
+            Share your delivery address, Google Maps pin, and Veg / Non-Veg schedule (Mon–Sat). Our kitchen team will confirm your start date on WhatsApp.
           </p>
         </div>
 
@@ -279,8 +283,8 @@ function OnboardFormInner() {
                 <input value={addressLine} onChange={(e) => setAddressLine(e.target.value)} placeholder="Door no, street, landmark" style={inp} />
               </div>
               <div>
-                <label style={lbl}>Google Maps Link (Optional)</label>
-                <input value={gmapLink} onChange={(e) => setGmapLink(e.target.value)} placeholder="https://maps.app.goo.gl/..." style={inp} />
+                <label style={lbl}>Google Maps Location Link *</label>
+                <input required value={gmapLink} onChange={(e) => setGmapLink(e.target.value)} placeholder="Paste your Google Maps link (e.g. https://maps.app.goo.gl/...)" style={inp} />
               </div>
             </div>
           </div>

@@ -5,9 +5,11 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Badge from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
+import Modal from '@/components/ui/Modal';
 import WhatsAppReminderButton from '@/components/ui/WhatsAppReminderButton';
 import DietSchedulePicker, { defaultMixSchedule } from '@/components/ui/DietSchedulePicker';
 import PaymentProofModal, { type PaymentRecord } from '@/components/admin/PaymentProofModal';
+import WhatsAppTemplatesModal from '@/components/admin/WhatsAppTemplatesModal';
 import { countServiceDays, addServiceDays } from '@/lib/dateUtils';
 import { swrFetch, invalidateCache } from '@/lib/clientCache';
 import type { DietSchedule, OnboardingRequest } from '@/types';
@@ -76,6 +78,26 @@ export default function AdminClientsPage() {
   const [selectedPkgIds, setSelectedPkgIds] = useState<string[]>([]);
   const [onboardingReqs, setOnboardingReqs] = useState<OnboardingRequest[]>([]);
   const [reviewingOnb, setReviewingOnb] = useState<string | null>(null);
+  const [selectedOnb, setSelectedOnb] = useState<OnboardingRequest | null>(null);
+  const [onbEdit, setOnbEdit] = useState({
+    name: '',
+    phone_number: '',
+    location: '',
+    pincode: '',
+    gmap_link: '',
+    delivery_note: '',
+    diet_preference: 'Veg',
+    diet_schedule: defaultMixSchedule() as DietSchedule,
+    meal_types: ['Lunch'] as string[],
+    breakfast_qty: 1,
+    lunch_qty: 1,
+    dinner_qty: 1,
+    package_name: '',
+    amount: '',
+    start_date: '',
+    end_date: '',
+    password: '',
+  });
   const [activePaymentModal, setActivePaymentModal] = useState<{ payment: PaymentRecord; clientName: string } | null>(null);
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
@@ -212,17 +234,45 @@ export default function AdminClientsPage() {
     return unsub;
   };
 
-  async function handleOnboardingAction(reqId: string, action: 'approve' | 'reject') {
+  function openReviewOnboarding(req: OnboardingRequest) {
+    const startDefault = (req.preferred_start_date ? String(req.preferred_start_date).slice(0, 10) : todayStr);
+    const matchingPkg = packages.find((p) => p.id === req.package_id || p.name === req.package_name);
+    const pkgDays = Number(matchingPkg?.days || 26);
+    setSelectedOnb(req);
+    setOnbEdit({
+      name: req.name || '',
+      phone_number: req.phone_number || '',
+      location: [req.address_line, req.location].filter(Boolean).join(', '),
+      pincode: req.pincode || '',
+      gmap_link: req.gmap_link || '',
+      delivery_note: req.delivery_note || '',
+      diet_preference: req.diet_preference || 'Veg',
+      diet_schedule: (req.diet_schedule && Object.keys(req.diet_schedule).length > 0 ? req.diet_schedule : defaultMixSchedule()) as DietSchedule,
+      meal_types: Array.isArray(req.meal_types) && req.meal_types.length > 0 ? req.meal_types : ['Lunch'],
+      breakfast_qty: 1,
+      lunch_qty: 1,
+      dinner_qty: 1,
+      package_name: req.package_name || matchingPkg?.name || 'Monthly',
+      amount: String(req.estimated_amount ?? matchingPkg?.price ?? ''),
+      start_date: startDefault,
+      end_date: calculateEndDate(startDefault, pkgDays),
+      password: '',
+    });
+  }
+
+  async function handleOnboardingAction(reqId: string, action: 'approve' | 'reject', overrides?: Record<string, unknown>) {
     setReviewingOnb(reqId);
     try {
       const res = await fetch(`/api/admin/onboarding/${reqId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, ...(overrides || {}) }),
       });
       const json = await res.json();
       if (!json.success) {
         alert(json.error || `Failed to ${action} onboarding request`);
+      } else {
+        setSelectedOnb(null);
       }
       invalidateCache('/api/admin/onboarding');
       invalidateCache('/api/admin/clients');
@@ -395,6 +445,7 @@ export default function AdminClientsPage() {
   const [statusFilter, setStatusFilter] = useState<'all' | 'active_sub' | 'expired_sub' | 'expiring_soon' | 'deactivated'>('all');
   const [sortMode, setSortMode] = useState<'name' | 'validityAsc' | 'validityDesc'>('name');
   const [mealFilter, setMealFilter] = useState<'all' | 'breakfast' | 'lunch' | 'dinner'>('all');
+  const [showTemplatesModal, setShowTemplatesModal] = useState(false);
 
   const filtered = clients.filter((c) => {
     const matchesSearch =
@@ -471,12 +522,44 @@ export default function AdminClientsPage() {
                   gap: 12,
                 }}
               >
-                <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
-                  <div style={{ fontWeight: 800, fontSize: 14, color: 'var(--color-text)' }}>
-                    {req.name} · 📞 {req.phone_number}
+                <div style={{ fontSize: 12.5, lineHeight: 1.55, flex: '1 1 300px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 800, fontSize: 14.5, color: 'var(--color-text)' }}>
+                      {req.name} · 📞 {req.phone_number}
+                    </span>
+                    {req.gmap_link ? (
+                      <a
+                        href={req.gmap_link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                          padding: '2px 8px', borderRadius: 999, background: '#DCFCE7', color: '#166534',
+                          border: '1px solid #86EFAC', fontSize: 11, fontWeight: 700, textDecoration: 'none',
+                        }}
+                      >
+                        🗺️ Map Link ✓ (Open)
+                      </a>
+                    ) : (
+                      <span style={{
+                        padding: '2px 8px', borderRadius: 999, background: '#FEE2E2', color: '#991B1B',
+                        border: '1px solid #FCA5A5', fontSize: 11, fontWeight: 700,
+                      }}>
+                        ✕ No Map Link
+                      </span>
+                    )}
                   </div>
-                  <div style={{ color: 'var(--color-text-muted)' }}>
+                  <div style={{ color: 'var(--color-text-muted)', marginTop: 2 }}>
                     📍 {[req.address_line, req.location].filter(Boolean).join(', ')} ({req.pincode})
+                  </div>
+                  <div style={{ marginTop: 2, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    <span>
+                      <strong>Package:</strong> {req.package_name || 'Custom Plan'}
+                      {req.estimated_amount != null ? ` (₹${Number(req.estimated_amount).toLocaleString('en-IN')})` : ''}
+                      {Number(req.delivery_charge || 0) > 0 ? ` + ₹${Number(req.delivery_charge)} del.` : ''}
+                    </span>
+                    {req.preferred_start_date && (
+                      <span>· <strong>Start:</strong> {new Date(req.preferred_start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span>
+                    )}
                   </div>
                   <div>
                     <strong>Meals:</strong> {(req.meal_types || []).join(', ')} · <strong>Diet:</strong> {req.diet_preference}
@@ -492,13 +575,13 @@ export default function AdminClientsPage() {
                     <div style={{ fontStyle: 'italic', color: '#92400E' }}>📝 &quot;{req.delivery_note}&quot;</div>
                   )}
                 </div>
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <Button
                     size="sm"
                     loading={reviewingOnb === req.id}
-                    onClick={() => handleOnboardingAction(req.id, 'approve')}
+                    onClick={() => openReviewOnboarding(req)}
                   >
-                    ✓ Approve &amp; Activate
+                    👁️ View, Edit &amp; Activate
                   </Button>
                   <Button
                     size="sm"
@@ -521,7 +604,10 @@ export default function AdminClientsPage() {
           <h1 style={{ fontSize: 22, fontWeight: 900, color: 'var(--color-text)', fontFamily: 'Georgia, serif', margin: 0 }}>Clients</h1>
           <p style={{ fontSize: 12, color: 'var(--color-text-light)', margin: '2px 0 0' }}>{activeSubCount} active / {allActiveCount} total active</p>
         </div>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <Button size="sm" variant="ghost" onClick={() => setShowTemplatesModal(true)}>
+            💬 WhatsApp Templates
+          </Button>
           <a
             href={`/api/admin/clients/export?status=${statusFilter}&meal=${mealFilter}&search=${encodeURIComponent(search)}`}
             download
@@ -1185,6 +1271,149 @@ export default function AdminClientsPage() {
           loadClients(true);
         }}
       />
+
+      <WhatsAppTemplatesModal
+        open={showTemplatesModal}
+        onClose={() => setShowTemplatesModal(false)}
+      />
+
+      {/* View, Edit & Activate Onboarding Request Modal */}
+      <Modal
+        open={selectedOnb !== null}
+        onClose={() => !reviewingOnb && setSelectedOnb(null)}
+        maxWidth={600}
+      >
+        {selectedOnb && (
+          <div style={{ maxHeight: '80vh', overflowY: 'auto', paddingRight: 4 }}>
+            <h3 style={{ fontSize: 18, fontWeight: 800, margin: '0 0 4px', color: 'var(--color-text)' }}>
+              👁️ View, Edit &amp; Activate — {selectedOnb.name}
+            </h3>
+            <p style={{ fontSize: 12, color: 'var(--color-text-muted)', margin: '0 0 14px' }}>
+              Review submitted package, map location, and dates before activating subscription.
+            </p>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10, marginBottom: 12 }}>
+              <div>
+                <label style={fieldLabel}>Name</label>
+                <input value={onbEdit.name} onChange={(e) => setOnbEdit(f => ({ ...f, name: e.target.value }))} style={inputSm} />
+              </div>
+              <div>
+                <label style={fieldLabel}>Phone / Username</label>
+                <input value={onbEdit.phone_number} onChange={(e) => setOnbEdit(f => ({ ...f, phone_number: e.target.value }))} style={inputSm} />
+              </div>
+              <div>
+                <label style={fieldLabel}>Address / Area</label>
+                <input value={onbEdit.location} onChange={(e) => setOnbEdit(f => ({ ...f, location: e.target.value }))} style={inputSm} />
+              </div>
+              <div>
+                <label style={fieldLabel}>Pincode</label>
+                <input value={onbEdit.pincode} onChange={(e) => setOnbEdit(f => ({ ...f, pincode: e.target.value }))} style={inputSm} />
+              </div>
+              <div>
+                <label style={fieldLabel}>
+                  Google Maps Link {onbEdit.gmap_link ? '✓' : '(Missing)'}
+                </label>
+                <input value={onbEdit.gmap_link} onChange={(e) => setOnbEdit(f => ({ ...f, gmap_link: e.target.value }))} style={inputSm} />
+              </div>
+              <div>
+                <label style={fieldLabel}>Portal Password (Default: last 6 digits)</label>
+                <input value={onbEdit.password} placeholder={onbEdit.phone_number.slice(-6) || '123456'} onChange={(e) => setOnbEdit(f => ({ ...f, password: e.target.value }))} style={inputSm} />
+              </div>
+            </div>
+
+            <div style={{ marginBottom: 12 }}>
+              <label style={fieldLabel}>Delivery Note</label>
+              <input value={onbEdit.delivery_note} onChange={(e) => setOnbEdit(f => ({ ...f, delivery_note: e.target.value }))} style={inputSm} />
+            </div>
+
+            <div style={{ marginBottom: 12 }}>
+              <label style={fieldLabel}>Food Preference &amp; Weekday Schedule</label>
+              <DietSchedulePicker
+                dietPreference={onbEdit.diet_preference}
+                dietSchedule={onbEdit.diet_schedule}
+                onChangePreference={(pref) => setOnbEdit(f => ({ ...f, diet_preference: pref }))}
+                onChangeSchedule={(sched) => setOnbEdit(f => ({ ...f, diet_schedule: sched }))}
+              />
+            </div>
+
+            <div style={{ marginBottom: 12 }}>
+              <label style={fieldLabel}>Meals &amp; Box Quantities</label>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                {(['Breakfast', 'Lunch', 'Dinner'] as const).map((m) => {
+                  const checked = onbEdit.meal_types.includes(m);
+                  const qtyKey = m === 'Breakfast' ? 'breakfast_qty' : m === 'Lunch' ? 'lunch_qty' : 'dinner_qty';
+                  return (
+                    <div key={m} style={{
+                      display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px',
+                      borderRadius: 10, border: '1px solid var(--color-border)',
+                      background: checked ? '#F0FDF4' : '#F8FAFC', fontSize: 12.5, fontWeight: 700,
+                    }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setOnbEdit(f => ({
+                            ...f,
+                            meal_types: e.target.checked ? [...f.meal_types, m] : f.meal_types.filter(x => x !== m),
+                          }));
+                        }}
+                      />
+                      <span>{m}</span>
+                      {checked && (
+                        <input
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={onbEdit[qtyKey]}
+                          onChange={(e) => setOnbEdit(f => ({ ...f, [qtyKey]: Math.max(1, parseInt(e.target.value || '1', 10)) }))}
+                          title={`${m} boxes`}
+                          style={{ width: 46, padding: '2px 6px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 12 }}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10, marginBottom: 16 }}>
+              <div>
+                <label style={fieldLabel}>Package Name</label>
+                <input value={onbEdit.package_name} onChange={(e) => setOnbEdit(f => ({ ...f, package_name: e.target.value }))} style={inputSm} />
+              </div>
+              <div>
+                <label style={fieldLabel}>Amount (₹)</label>
+                <input type="number" value={onbEdit.amount} onChange={(e) => setOnbEdit(f => ({ ...f, amount: e.target.value }))} style={inputSm} />
+              </div>
+              <div>
+                <label style={fieldLabel}>Start Date</label>
+                <input type="date" value={onbEdit.start_date} onChange={(e) => setOnbEdit(f => ({ ...f, start_date: e.target.value }))} style={inputSm} />
+              </div>
+              <div>
+                <label style={fieldLabel}>End Date</label>
+                <input type="date" value={onbEdit.end_date} onChange={(e) => setOnbEdit(f => ({ ...f, end_date: e.target.value }))} style={inputSm} />
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <Button type="button" variant="ghost" disabled={reviewingOnb === selectedOnb.id} onClick={() => setSelectedOnb(null)}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                loading={reviewingOnb === selectedOnb.id}
+                onClick={() => handleOnboardingAction(selectedOnb.id, 'approve', {
+                  ...onbEdit,
+                  amount: onbEdit.amount ? Number(onbEdit.amount) : 0,
+                })}
+              >
+                ✓ Save &amp; Activate Subscription
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

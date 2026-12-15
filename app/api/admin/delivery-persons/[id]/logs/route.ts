@@ -15,15 +15,22 @@ export async function GET(
 
     const { id } = await params;
     const url = new URL(req.url);
-    const filter = url.searchParams.get('filter') || 'this_month'; // 'this_month', 'last_month', 'all_time'
+    const filter = url.searchParams.get('filter') || 'this_month'; // 'today', 'this_month', 'last_month', 'all_time', 'custom'
+    const from = url.searchParams.get('from');
+    const to = url.searchParams.get('to');
 
     let dateFilterSql = '';
     const queryParams: any[] = [id];
 
-    if (filter === 'this_month') {
+    if (filter === 'today') {
+      dateFilterSql = `AND d.date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date`;
+    } else if (filter === 'this_month') {
       dateFilterSql = `AND d.date >= date_trunc('month', CURRENT_DATE) AND d.date < date_trunc('month', CURRENT_DATE) + interval '1 month'`;
     } else if (filter === 'last_month') {
       dateFilterSql = `AND d.date >= date_trunc('month', CURRENT_DATE - interval '1 month') AND d.date < date_trunc('month', CURRENT_DATE)`;
+    } else if (filter === 'custom' && from && to) {
+      queryParams.push(from, to);
+      dateFilterSql = `AND d.date >= $2 AND d.date <= $3`;
     }
 
     // Fetch delivery person info

@@ -15,6 +15,7 @@ type TodayRow = DailyDelivery & {
   has_alternative?: boolean;
   alt_title?: string;
   selected_meal_label?: string;
+  meal_qty?: number;
 };
 import { swrFetch, invalidateCache } from '@/lib/clientCache';
 
@@ -40,6 +41,7 @@ export default function AdminTodayPage() {
   const [deliveryPersons, setDeliveryPersons] = useState<{ id: string; name: string }[]>([]);
   const [assignPerson, setAssignPerson] = useState('');
   const [showAssignModal, setShowAssignModal] = useState(false);
+  const [showSkipSelectedModal, setShowSkipSelectedModal] = useState(false);
   const [skippingAll, setSkippingAll] = useState(false);
   const [skippingSelected, setSkippingSelected] = useState(false);
   const [confirmSkipDelivery, setConfirmSkipDelivery] = useState<DailyDelivery | null>(null);
@@ -81,9 +83,8 @@ export default function AdminTodayPage() {
     setSkippingAll(false);
   }
 
-  async function skipSelected() {
+  async function confirmBulkSkip() {
     if (selected.size === 0) return;
-    if (!confirm(`Skip ${selected.size} selected ${mealTab.toLowerCase()} deliveries?`)) return;
     setSkippingSelected(true);
     const response = await fetch('/api/admin/skip-selected', {
       method: 'POST',
@@ -91,6 +92,7 @@ export default function AdminTodayPage() {
       body: JSON.stringify({ delivery_ids: Array.from(selected), date, meal_type: mealTab }),
     });
     const json = await response.json();
+    setShowSkipSelectedModal(false);
     if (json.success) {
       const summary = json.data;
       alert(`Bulk skip complete: ${summary.skipped} skipped, ${summary.alreadySkipped} already skipped, ${summary.unavailable} unavailable.`);
@@ -434,7 +436,7 @@ export default function AdminTodayPage() {
             {selected.size} selected
           </span>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            <Button size="sm" variant="ghost" onClick={skipSelected} loading={skippingSelected} style={{ color: '#B91C1C', borderColor: '#FECACA', background: '#FEF2F2' }}>🚫 Skip Selected</Button>
+            <Button size="sm" variant="ghost" onClick={() => setShowSkipSelectedModal(true)} loading={skippingSelected} style={{ color: '#B91C1C', borderColor: '#FECACA', background: '#FEF2F2' }}>🚫 Skip Selected</Button>
             <Button size="sm" onClick={() => setShowAssignModal(true)}>Assign →</Button>
           </div>
         </div>
@@ -600,6 +602,52 @@ export default function AdminTodayPage() {
         </div>
       </Modal>
 
+      <Modal open={showSkipSelectedModal} onClose={() => !skippingSelected && setShowSkipSelectedModal(false)} maxWidth={460}>
+        <h3 style={{ fontSize: 18, fontWeight: 800, marginBottom: 6, fontFamily: 'Georgia, serif', color: '#B91C1C' }}>
+          🚫 Confirm Bulk Skip ({selected.size} Selected)
+        </h3>
+        <p style={{ fontSize: 12.5, color: 'var(--color-text-muted)', margin: '0 0 12px' }}>
+          Selected <strong>{mealTab}</strong> deliveries for {formatDateDisplay(date)}:
+        </p>
+        <div style={{
+          maxHeight: 240, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6,
+          marginBottom: 16, padding: 10, background: '#FEF2F2', borderRadius: 10, border: '1px solid #FECACA',
+        }}>
+          {deliveries.filter(d => selected.has(d.id)).map((d, idx) => (
+            <div key={d.id} style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+              background: 'white', padding: '7px 10px', borderRadius: 8, border: '1px solid #FEE2E2', fontSize: 12.5,
+            }}>
+              <div>
+                <div style={{ fontWeight: 700, color: 'var(--color-text)' }}>
+                  {idx + 1}. {d.client_name}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
+                  {d.location || 'No area'} · {d.phone_number}
+                </div>
+              </div>
+              <Badge variant={d.status === 'assigned' ? 'assigned' : 'pending'}>
+                {d.status === 'assigned' ? 'Assigned' : 'Pending'}
+              </Badge>
+            </div>
+          ))}
+        </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <Button variant="ghost" fullWidth disabled={skippingSelected} onClick={() => setShowSkipSelectedModal(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            fullWidth
+            loading={skippingSelected}
+            onClick={confirmBulkSkip}
+            style={{ background: '#DC2626', borderColor: '#DC2626' }}
+          >
+            Skip {selected.size} Selected
+          </Button>
+        </div>
+      </Modal>
+
       <CustomConfirmModal
         open={confirmSkipDelivery !== null}
         onClose={() => setConfirmSkipDelivery(null)}
@@ -653,6 +701,14 @@ function DeliveryRow({
             <div className="mobile-stack" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 14, fontWeight: 800, color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 6 }}>
                 {d.client_name}
+                {(d.meal_qty || 1) > 1 && (
+                  <span style={{
+                    fontSize: 10, fontWeight: 800, padding: '2px 7px', borderRadius: 4,
+                    background: '#FEF3C7', color: '#92400E', border: '1px solid #FDE68A',
+                  }}>
+                    ×{d.meal_qty} Boxes
+                  </span>
+                )}
                 <span style={{
                   fontSize: 10, fontWeight: 800, padding: '2px 6px', borderRadius: 4,
                   border: '1px solid var(--color-border)',
