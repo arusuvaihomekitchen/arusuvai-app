@@ -16,7 +16,8 @@ export async function PATCH(
     }
 
     const { id } = await params;
-    const { status, delivery_note, box_return_status } = (await req.json()) as {
+    const { status, delivery_note, box_return_status, expected_override } = (await req.json()) as {
+      expected_override?: number | null;
       status?: 'delivered' | 'not_available' | 'assigned';
       delivery_note?: string;
       box_return_status?: BoxReturnStatus;
@@ -49,11 +50,32 @@ export async function PATCH(
       setClauses.push(`box_return_updated_at = NOW()`);
     }
 
+    const idParam = idx++;
+    const riderParam = idx++;
     values.push(id, session.id);
+    const ownershipClause = !status && box_return_status
+      ? `(
+           delivery_person_id = $${riderParam}
+           OR EXISTS (
+             SELECT 1 FROM daily_deliveries cur
+             WHERE cur.client_id = daily_deliveries.client_id
+               AND cur.delivery_person_id = $${riderParam}
+               AND cur.date >= daily_deliveries.date
+               AND cur.status NOT IN ('skipped')
+           )
+         )`
+      : `delivery_person_id = $${riderParam}`;
+
+    // A rider may still have the confirmation open when Admin changes the count.
+    let quantityGuard = '';
+    if (status && expected_override !== undefined) {
+      values.push(expected_override);
+      quantityGuard = `AND meal_qty_override IS NOT DISTINCT FROM $${idx++}::integer`;
+    }
     const result = await pool.query(
       `UPDATE daily_deliveries
        SET ${setClauses.join(', ')}
-       WHERE id = $${idx++} AND delivery_person_id = $${idx}
+       WHERE id = $${idParam} AND status <> 'skipped' AND ${ownershipClause} ${quantityGuard}
        RETURNING *`,
       values
     );

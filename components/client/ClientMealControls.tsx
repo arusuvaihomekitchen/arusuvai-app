@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import DietSchedulePicker, { defaultMixSchedule } from '@/components/ui/DietSchedulePicker';
 import Button from '@/components/ui/Button';
 import type { DietSchedule, MealChoice, MealType } from '@/types';
@@ -29,16 +29,36 @@ function getDateIST(offsetDays = 0): string {
   return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 }
 
+function formatShortDayDate(iso: string): string {
+  return new Date(`${iso}T12:00:00+05:30`).toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'Asia/Kolkata',
+  });
+}
+
+function getNextServiceLabel(todayIso: string, nextIso: string): string {
+  const t = new Date(`${todayIso}T12:00:00+05:30`);
+  const n = new Date(`${nextIso}T12:00:00+05:30`);
+  const diffDays = Math.round((n.getTime() - t.getTime()) / 86400000);
+  const datePart = formatShortDayDate(nextIso);
+  if (diffDays === 1) return `Tomorrow, ${datePart}`;
+  const weekday = n.toLocaleDateString('en-IN', { weekday: 'short', timeZone: 'Asia/Kolkata' });
+  return `${weekday}, ${datePart}`;
+}
+
 export default function ClientMealControls() {
   const todayIso = getDateIST(0);
   const nextServiceIso = getDateIST(1);
 
   const [selectedDate, setSelectedDate] = useState(todayIso);
+  const didAutoPickDate = useRef(false);
   const [weekday, setWeekday] = useState('');
   const [effectiveDiet, setEffectiveDiet] = useState<'Veg' | 'Non-Veg'>('Veg');
   const [meals, setMeals] = useState<MealOptionRow[]>([]);
   const [loadingMeals, setLoadingMeals] = useState(true);
   const [savingMeal, setSavingMeal] = useState<string | null>(null);
+  const [savedMealSlot, setSavedMealSlot] = useState<string | null>(null);
   const [mealMsg, setMealMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Preferences state
@@ -67,14 +87,26 @@ export default function ClientMealControls() {
       const res = await fetch(`/api/client/meal-choice?date=${dateStr}`, { cache: 'no-store' });
       const json = await res.json();
       if (json.success && json.data) {
+        const fetchedMeals: MealOptionRow[] = json.data.meals ?? [];
+        if (
+          !didAutoPickDate.current &&
+          dateStr === todayIso &&
+          fetchedMeals.length > 0 &&
+          fetchedMeals.every((m) => !m.can_change)
+        ) {
+          didAutoPickDate.current = true;
+          setSelectedDate(nextServiceIso);
+          return;
+        }
+        didAutoPickDate.current = true;
         setWeekday(json.data.weekday);
         setEffectiveDiet(json.data.effective_diet);
-        setMeals(json.data.meals ?? []);
+        setMeals(fetchedMeals);
       }
     } finally {
       setLoadingMeals(false);
     }
-  }, []);
+  }, [todayIso, nextServiceIso]);
 
   useEffect(() => {
     loadMealOptions(selectedDate);
@@ -104,6 +136,7 @@ export default function ClientMealControls() {
   async function chooseMeal(mealType: MealType, mealChoice: MealChoice) {
     setSavingMeal(mealType);
     setMealMsg(null);
+    setSavedMealSlot(null);
     try {
       const res = await fetch('/api/client/meal-choice', {
         method: 'POST',
@@ -113,9 +146,10 @@ export default function ClientMealControls() {
       const json = await res.json();
       if (json.success) {
         await loadMealOptions(selectedDate, true);
+        setSavedMealSlot(mealType);
         setMealMsg({
           type: 'ok',
-          text: `${mealType} updated to ${mealChoice === 'alternative' ? 'Alternative Meal' : 'Default Meal'}.`,
+          text: `${mealType} saved for ${formatShortDayDate(selectedDate)}.`,
         });
       } else {
         setMealMsg({ type: 'err', text: json.error || 'Could not update meal selection.' });
@@ -175,36 +209,40 @@ export default function ClientMealControls() {
             </p>
           </div>
 
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {[
-              { label: 'Today', date: todayIso },
-              { label: 'Next Day', date: nextServiceIso },
+              { label: `Today, ${formatShortDayDate(todayIso)}`, date: todayIso },
+              { label: getNextServiceLabel(todayIso, nextServiceIso), date: nextServiceIso },
             ].map((btn) => {
               const active = selectedDate === btn.date;
               return (
                 <button
-                  key={btn.label}
+                  key={btn.date}
                   type="button"
-                  onClick={() => setSelectedDate(btn.date)}
+                  onClick={() => {
+                    didAutoPickDate.current = true;
+                    setSavedMealSlot(null);
+                    setSelectedDate(btn.date);
+                  }}
                   style={{
-                    padding: '6px 12px',
-                    borderRadius: 9,
+                    padding: '7px 13px',
+                    borderRadius: 10,
                     border: active ? '1.5px solid var(--color-primary)' : '1px solid var(--color-border)',
                     background: active ? 'var(--color-primary)' : 'var(--color-bg)',
                     color: active ? 'white' : 'var(--color-text)',
-                    fontSize: 12,
+                    fontSize: 12.5,
                     fontWeight: 700,
                     cursor: 'pointer',
                   }}
                 >
-                  {btn.label} ({btn.date.slice(5)})
+                  {btn.label}
                 </button>
               );
             })}
           </div>
         </div>
 
-        {mealMsg && (
+        {mealMsg && mealMsg.type === 'err' && (
           <div
             style={{
               padding: '8px 12px',
@@ -212,9 +250,9 @@ export default function ClientMealControls() {
               fontSize: 12.5,
               fontWeight: 600,
               marginBottom: 12,
-              background: mealMsg.type === 'ok' ? '#ECFDF5' : '#FEF2F2',
-              color: mealMsg.type === 'ok' ? '#166534' : '#991B1B',
-              border: `1px solid ${mealMsg.type === 'ok' ? '#86EFAC' : '#FECACA'}`,
+              background: '#FEF2F2',
+              color: '#991B1B',
+              border: '1px solid #FECACA',
             }}
           >
             {mealMsg.text}
@@ -225,125 +263,232 @@ export default function ClientMealControls() {
           <div style={{ fontSize: 13, color: 'var(--color-text-muted)', padding: '12px 0' }}>Loading meal menu…</div>
         ) : meals.length === 0 ? (
           <div style={{ fontSize: 13, color: 'var(--color-text-muted)', padding: '8px 0' }}>
-            No active meals scheduled for {selectedDate}.
+            No active meals scheduled for {formatShortDayDate(selectedDate)}.
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {meals.map((m) => (
-              <div
-                key={m.meal_type}
-                style={{
-                  border: '1px solid var(--color-border)',
-                  borderRadius: 14,
-                  padding: 14,
-                  background: '#FAF9F5',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
-                  <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--color-text)' }}>
-                    {m.meal_type === 'Breakfast' ? '🍳' : m.meal_type === 'Lunch' ? '🍱' : '🌙'} {m.meal_type}
-                    {m.is_admin_override && (
+            {meals.map((m) => {
+              const isSavingThis = savingMeal === m.meal_type;
+              const isSavedThis = savedMealSlot === m.meal_type;
+              return (
+                <div
+                  key={m.meal_type}
+                  style={{
+                    border: '1px solid var(--color-border)',
+                    borderRadius: 14,
+                    padding: 14,
+                    background: '#FAF9F5',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 14.5, fontWeight: 800, color: 'var(--color-text)' }}>
+                        {m.meal_type === 'Breakfast' ? '☕' : m.meal_type === 'Lunch' ? '🍱' : '🌙'} {m.meal_type}
+                      </span>
+                      {m.is_admin_override && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 700,
+                            padding: '2px 7px',
+                            borderRadius: 999,
+                            background: '#FEF3C7',
+                            color: '#92400E',
+                            border: '1px solid #FDE68A',
+                          }}
+                        >
+                          Set by Admin
+                        </span>
+                      )}
+                      {isSavedThis && (
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 800,
+                            padding: '2px 8px',
+                            borderRadius: 999,
+                            background: '#DCFCE7',
+                            color: '#166534',
+                            border: '1px solid #86EFAC',
+                          }}
+                        >
+                          ✓ Saved
+                        </span>
+                      )}
+                    </div>
+                    {m.has_alternative ? (
                       <span
                         style={{
-                          marginLeft: 8,
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: 700,
-                          padding: '2px 7px',
+                          padding: '3px 9px',
                           borderRadius: 999,
-                          background: '#FEF3C7',
-                          color: '#92400E',
-                          border: '1px solid #FDE68A',
+                          background: m.can_change ? '#EEF7EE' : '#FEF3C7',
+                          color: m.can_change ? '#1E4020' : '#92400E',
                         }}
                       >
-                        Set by Admin
+                        {m.can_change ? `Change before ${m.cutoff_label.replace(' IST', '')}` : `🔒 Closed (${m.cutoff_label.replace(' IST', '')})`}
+                      </span>
+                    ) : (
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 700,
+                          padding: '3px 9px',
+                          borderRadius: 999,
+                          background: '#F3F4F6',
+                          color: '#4B5563',
+                        }}
+                      >
+                        Standard Menu
                       </span>
                     )}
                   </div>
-                  <span style={{ fontSize: 11, color: 'var(--color-text-muted)', fontWeight: 600 }}>
-                    Cutoff: {m.cutoff_label} IST
-                  </span>
-                </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
-                  {/* Default Meal Card */}
-                  <button
-                    type="button"
-                    disabled={!m.can_change || savingMeal === m.meal_type}
-                    onClick={() => chooseMeal(m.meal_type, 'default')}
+                  <div
                     style={{
-                      textAlign: 'left',
-                      padding: 12,
-                      borderRadius: 12,
-                      cursor: m.can_change ? 'pointer' : 'default',
-                      border: m.meal_choice === 'default' ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
-                      background: m.meal_choice === 'default' ? '#F0FDF4' : 'white',
+                      display: 'grid',
+                      gridTemplateColumns: m.has_alternative ? 'repeat(auto-fit, minmax(220px, 1fr))' : '1fr',
+                      gap: 10,
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                      <span style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--color-primary)' }}>
-                        Default Complete Meal
-                      </span>
-                      {m.meal_choice === 'default' && (
-                        <span style={{ fontSize: 11, fontWeight: 800, color: '#166534' }}>✓ Selected</span>
-                      )}
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.45 }}>
-                      {m.default_items.length > 0 ? m.default_items.join(', ') : 'Standard daily menu'}
-                    </div>
-                  </button>
-
-                  {/* Alternative Complete Meal Card */}
-                  {m.has_alternative ? (
-                    <button
-                      type="button"
-                      disabled={!m.can_change || savingMeal === m.meal_type}
-                      onClick={() => chooseMeal(m.meal_type, 'alternative')}
+                    {/* Standard Meal Card */}
+                    <div
+                      onClick={() => m.has_alternative && m.can_change && !isSavingThis && m.meal_choice !== 'default' && chooseMeal(m.meal_type, 'default')}
                       style={{
-                        textAlign: 'left',
-                        padding: 12,
+                        padding: 13,
                         borderRadius: 12,
-                        cursor: m.can_change ? 'pointer' : 'default',
-                        border: m.meal_choice === 'alternative' ? '2px solid #D97706' : '1px solid var(--color-border)',
-                        background: m.meal_choice === 'alternative' ? '#FFFBEB' : 'white',
+                        cursor: m.has_alternative && m.can_change && m.meal_choice !== 'default' ? 'pointer' : 'default',
+                        border: m.meal_choice === 'default' || !m.has_alternative ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
+                        background: m.meal_choice === 'default' || !m.has_alternative ? '#F2FBF2' : 'white',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        gap: 10,
                       }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                        <span style={{ fontSize: 12.5, fontWeight: 800, color: '#92400E' }}>
-                          🔄 {m.alt_title || 'Alternative Meal'}
-                        </span>
-                        {m.meal_choice === 'alternative' && (
-                          <span style={{ fontSize: 11, fontWeight: 800, color: '#92400E' }}>✓ Selected</span>
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                          <span style={{ fontSize: 13, fontWeight: 800, color: 'var(--color-primary)' }}>
+                            🍱 Standard Meal
+                          </span>
+                          {(m.meal_choice === 'default' || !m.has_alternative) && (
+                            <span style={{ fontSize: 11, fontWeight: 800, color: '#166534' }}>
+                              ✓ Selected
+                            </span>
+                          )}
+                        </div>
+                        {m.default_items.length > 0 ? (
+                          <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 3 }}>
+                            {m.default_items.map((item, idx) => (
+                              <li key={idx} style={{ fontSize: 12.5, color: '#374151', display: 'flex', gap: 6, lineHeight: 1.4 }}>
+                                <span style={{ color: '#2C5E2E', fontWeight: 800 }}>•</span>
+                                <span>{item}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <div style={{ fontSize: 12.5, color: 'var(--color-text-muted)' }}>Standard daily menu</div>
                         )}
                       </div>
-                      <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.45 }}>
-                        {m.alt_items.join(', ')}
+
+                      {m.has_alternative && m.can_change && m.meal_choice !== 'default' && (
+                        <button
+                          type="button"
+                          disabled={isSavingThis}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            chooseMeal(m.meal_type, 'default');
+                          }}
+                          style={{
+                            width: '100%',
+                            padding: '8px 12px',
+                            borderRadius: 9,
+                            border: '1.5px solid #2C5E2E',
+                            background: 'white',
+                            color: '#1E4020',
+                            fontSize: 12,
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {isSavingThis ? 'Saving…' : 'Switch to Standard Meal'}
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Alternative Meal Card (only rendered when available) */}
+                    {m.has_alternative && (
+                      <div
+                        onClick={() => m.can_change && !isSavingThis && m.meal_choice !== 'alternative' && chooseMeal(m.meal_type, 'alternative')}
+                        style={{
+                          padding: 13,
+                          borderRadius: 12,
+                          cursor: m.can_change && m.meal_choice !== 'alternative' ? 'pointer' : 'default',
+                          border: m.meal_choice === 'alternative' ? '2px solid #D97706' : '1px solid #E5E7EB',
+                          background: m.meal_choice === 'alternative' ? '#FFFBEB' : 'white',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                        }}
+                      >
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 6 }}>
+                            <span style={{ fontSize: 13, fontWeight: 800, color: '#92400E' }}>
+                              🔄 {m.alt_title || 'Alternative Meal'}
+                            </span>
+                            {m.meal_choice === 'alternative' ? (
+                              <span style={{ fontSize: 11, fontWeight: 800, color: '#92400E', whiteSpace: 'nowrap' }}>✓ Selected</span>
+                            ) : (
+                              <span style={{ fontSize: 10.5, fontWeight: 700, color: '#166534', background: '#ECFDF5', padding: '2px 7px', borderRadius: 999 }}>Free</span>
+                            )}
+                          </div>
+                          <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 3 }}>
+                            {m.alt_items.map((item, idx) => (
+                              <li key={idx} style={{ fontSize: 12.5, color: '#374151', display: 'flex', gap: 6, lineHeight: 1.4 }}>
+                                <span style={{ color: '#B45309', fontWeight: 800 }}>•</span>
+                                <span>{item}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        {m.can_change && m.meal_choice !== 'alternative' && (
+                          <button
+                            type="button"
+                            disabled={isSavingThis}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              chooseMeal(m.meal_type, 'alternative');
+                            }}
+                            style={{
+                              width: '100%',
+                              padding: '8px 12px',
+                              borderRadius: 9,
+                              border: 'none',
+                              background: '#D97706',
+                              color: 'white',
+                              fontSize: 12,
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {isSavingThis ? 'Saving…' : `Switch to ${m.alt_title || 'Alternative'} →`}
+                          </button>
+                        )}
                       </div>
-                    </button>
-                  ) : (
-                    <div
-                      style={{
-                        padding: 12,
-                        borderRadius: 12,
-                        border: '1px dashed var(--color-border)',
-                        background: '#F9FAFB',
-                        fontSize: 12,
-                        color: 'var(--color-text-light)',
-                        display: 'flex',
-                        alignItems: 'center',
-                      }}
-                    >
-                      Only the default meal is available for this slot.
+                    )}
+                  </div>
+
+                  {m.has_alternative && !m.can_change && m.cutoff_reason && (
+                    <div style={{ marginTop: 8, fontSize: 11.5, fontWeight: 600, color: '#B45309' }}>
+                      🔒 {m.cutoff_reason}
                     </div>
                   )}
                 </div>
-
-                {!m.can_change && m.cutoff_reason && (
-                  <div style={{ marginTop: 8, fontSize: 11.5, fontWeight: 600, color: '#B45309' }}>
-                    🔒 {m.cutoff_reason}
-                  </div>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

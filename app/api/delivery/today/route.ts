@@ -1,3 +1,4 @@
+import { quantityColumns, quantityJoin } from '@/lib/deliveryQuantity';
 import { NextRequest, NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
@@ -16,9 +17,9 @@ export async function GET(req: NextRequest) {
     const date = searchParams.get('date') ?? todayIST();
     const weekday = getWeekdayNameIST(date);
 
-    const [result, menuRes] = await Promise.all([
+    const [result, menuRes, pastRes] = await Promise.all([
       pool.query(
-        `SELECT dd.*,
+        `SELECT dd.*, ${quantityColumns},
                 u.name as client_name,
                 u.phone_number,
                 u.location,
@@ -30,6 +31,7 @@ export async function GET(req: NextRequest) {
                 sr.status as skip_status,
                 sr.id as skip_req_id
          FROM daily_deliveries dd
+         ${quantityJoin('$2')}
          JOIN users u ON u.id = dd.client_id
          LEFT JOIN skip_requests sr ON sr.client_id = dd.client_id
            AND sr.date = dd.date AND sr.meal_type = dd.meal_type
@@ -42,6 +44,28 @@ export async function GET(req: NextRequest) {
       pool.query(
         `SELECT menu_type, meal_type, items, alt_title, alt_items FROM weekly_menu WHERE day_of_week = $1`,
         [weekday]
+      ),
+      pool.query(
+        `SELECT dd.id, dd.client_id, dd.date, dd.meal_type, dd.box_return_status, dd.delivery_person_id,
+                u.name AS client_name, u.phone_number, u.location, u.gmap_link
+         FROM daily_deliveries dd
+         JOIN users u ON u.id = dd.client_id
+         WHERE dd.status = 'delivered'
+           AND COALESCE(dd.box_return_status, 'pending') IN ('not_returned', 'pending')
+           AND dd.date < $2::date
+           AND (
+             dd.delivery_person_id = $1
+             OR EXISTS (
+               SELECT 1 FROM daily_deliveries cur
+               WHERE cur.client_id = dd.client_id
+                 AND cur.delivery_person_id = $1
+                 AND cur.date = $2::date
+                 AND cur.status NOT IN ('skipped')
+             )
+           )
+         ORDER BY dd.date DESC, dd.meal_type ASC
+         LIMIT 100`,
+        [session.id, date]
       ),
     ]);
 
@@ -66,7 +90,7 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    return NextResponse.json<ApiResponse>({ success: true, data: rows });
+    return NextResponse.json({ success: true, data: rows, pastUnreturned: pastRes.rows });
   } catch (err) {
     console.error('[delivery/today]', err);
     return NextResponse.json<ApiResponse>({ success: false, error: 'Server error' }, { status: 500 });

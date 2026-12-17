@@ -30,8 +30,7 @@ export async function GET(
 
     const user = userRes.rows[0];
 
-    // Fetch all subscriptions & approved skip counts together
-    const [subsRes, countsRes] = await Promise.all([
+    const [subsRes, countsRes, skipsRes, deliveriesRes, paymentsRes] = await Promise.all([
       pool.query(
         `SELECT * FROM subscriptions WHERE client_id = $1 ORDER BY end_date DESC, created_at DESC`,
         [id]
@@ -41,6 +40,25 @@ export async function GET(
          FROM skip_requests
          WHERE client_id = $1 AND status = 'approved'
          GROUP BY meal_type, date`,
+        [id]
+      ),
+      pool.query(
+        `SELECT * FROM skip_requests WHERE client_id = $1 ORDER BY date DESC LIMIT 10`,
+        [id]
+      ),
+      pool.query(
+        `SELECT d.*, u.name as delivery_person_name
+         FROM daily_deliveries d
+         LEFT JOIN users u ON d.delivery_person_id = u.id
+         WHERE d.client_id = $1
+         ORDER BY d.date DESC, d.meal_type DESC
+         LIMIT 15`,
+        [id]
+      ),
+      pool.query(
+        `SELECT id, month, year, amount, status, settled_at, payment_method,
+                payment_reference, payment_notes, (proof_image IS NOT NULL) AS has_proof
+         FROM payments WHERE client_id = $1 ORDER BY year DESC, month DESC`,
         [id]
       ),
     ]);
@@ -79,29 +97,6 @@ export async function GET(
     }
     const skipCounts = Object.entries(skipsByMeal).map(([meal_type, count]) => ({ meal_type, count }));
     const remainingSkipCounts = Object.entries(remainingSkipsByMeal).map(([meal_type, count]) => ({ meal_type, count }));
-
-    // Fetch skip requests
-    const skipsRes = await pool.query(
-      `SELECT * FROM skip_requests WHERE client_id = $1 ORDER BY date DESC LIMIT 10`,
-      [id]
-    );
-
-    // Fetch delivery history & payments
-    const [deliveriesRes, paymentsRes] = await Promise.all([
-      pool.query(
-        `SELECT d.*, u.name as delivery_person_name
-         FROM daily_deliveries d
-         LEFT JOIN users u ON d.delivery_person_id = u.id
-         WHERE d.client_id = $1
-         ORDER BY d.date DESC, d.meal_type DESC
-         LIMIT 15`,
-        [id]
-      ),
-      pool.query(
-        `SELECT * FROM payments WHERE client_id = $1 ORDER BY year DESC, month DESC`,
-        [id]
-      ),
-    ]);
 
     return NextResponse.json<ApiResponse>({
       success: true,

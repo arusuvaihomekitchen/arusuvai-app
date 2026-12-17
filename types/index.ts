@@ -122,6 +122,9 @@ export interface LocationFare {
 }
 
 export interface OnboardingRequest {
+  breakfast_qty: number;
+  lunch_qty: number;
+  dinner_qty: number;
   id: string;
   name: string;
   phone_number: string;

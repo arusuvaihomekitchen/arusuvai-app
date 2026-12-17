@@ -14,7 +14,7 @@ export interface PaymentRecord {
   payment_method?: string | null;
   payment_reference?: string | null;
   payment_notes?: string | null;
-  proof_image?: string | null;
+  has_proof?: boolean;
 }
 
 interface PaymentProofModalProps {
@@ -52,50 +52,70 @@ function compressImageToDataUrl(file: File): Promise<string> {
   });
 }
 
-export default function PaymentProofModal({
+export default function PaymentProofModal(props: PaymentProofModalProps) {
+  if (!props.open || !props.payment) return null;
+  return <PaymentForm key={props.payment.id} {...props} payment={props.payment} />;
+}
+
+function PaymentForm({
   open,
   payment,
   clientName,
   onClose,
   onSaved,
-}: PaymentProofModalProps) {
-  const [method, setMethod] = useState('UPI');
-  const [reference, setReference] = useState('');
-  const [notes, setNotes] = useState('');
+}: PaymentProofModalProps & { payment: PaymentRecord }) {
+  const [method, setMethod] = useState(payment.payment_method || 'UPI');
+  const [reference, setReference] = useState(payment.payment_reference || '');
+  const [notes, setNotes] = useState(payment.payment_notes || '');
   const [proofImage, setProofImage] = useState<string | null>(null);
+  const [proofChanged, setProofChanged] = useState(false);
+  const [loadingProof, setLoadingProof] = useState(Boolean(payment.has_proof));
+  const [processing, setProcessing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
 
   useEffect(() => {
-    if (payment) {
-      setMethod(payment.payment_method || 'UPI');
-      setReference(payment.payment_reference || '');
-      setNotes(payment.payment_notes || '');
-      setProofImage(payment.proof_image || null);
-      setErr('');
+    if (!payment.has_proof) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function loadProof() {
+      try {
+        const res = await fetch(`/api/admin/payments/${encodeURIComponent(payment.id)}`, { signal, cache: 'no-store' });
+        const json = await res.json();
+        if (!res.ok || !json.success) throw new Error();
+        if (!signal.aborted) setProofImage(json.data.proof_image);
+      } catch {
+        if (!signal.aborted) setErr('Could not load the receipt. Reopen to retry or upload a replacement.');
+      } finally {
+        if (!signal.aborted) setLoadingProof(false);
+      }
     }
-  }, [payment]);
-
-  if (!payment) return null;
+    void loadProof();
+    return () => controller.abort();
+  }, [payment.id, payment.has_proof]);
 
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    setProcessing(true);
     setErr('');
     try {
       const dataUrl = await compressImageToDataUrl(file);
       setProofImage(dataUrl);
+      setProofChanged(true);
     } catch {
       setErr('Could not process the selected image.');
+    } finally {
+      setProcessing(false);
     }
   }
 
   async function submitStatus(nextStatus: 'paid' | 'unpaid') {
-    if (!payment) return;
+    if (processing || saving) return;
     setSaving(true);
     setErr('');
     try {
-      const res = await fetch(`/api/admin/payments/${payment.id}`, {
+      const res = await fetch(`/api/admin/payments/${encodeURIComponent(payment.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -103,16 +123,18 @@ export default function PaymentProofModal({
           payment_method: method,
           payment_reference: reference.trim() || null,
           payment_notes: notes.trim() || null,
-          proof_image: proofImage,
+          proof_image: proofChanged ? proofImage : undefined,
         }),
       });
       const json = await res.json();
-      if (!json.success) {
+      if (!res.ok || !json.success) {
         setErr(json.error || 'Could not update payment.');
         return;
       }
       onSaved();
       onClose();
+    } catch {
+      setErr('Could not update payment. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -161,7 +183,8 @@ export default function PaymentProofModal({
 
           <div>
             <label style={lbl}>Upload Payment Screenshot (Admin Only)</label>
-            <input type="file" accept="image/*" onChange={handleFileChange} style={{ fontSize: 12.5 }} />
+            {loadingProof && <div role="status">Loading receipt…</div>}
+            <input disabled={loadingProof || processing || saving} type="file" accept="image/*" onChange={handleFileChange} style={{ fontSize: 12.5 }} />
             {proofImage && (
               <div style={{ marginTop: 8, border: '1px solid var(--color-border)', borderRadius: 10, overflow: 'hidden', background: '#F9FAFB' }}>
                 <img src={proofImage} alt="Payment proof" style={{ width: '100%', maxHeight: 220, objectFit: 'contain', display: 'block' }} />
@@ -169,7 +192,8 @@ export default function PaymentProofModal({
                   <span style={{ color: '#166534', fontWeight: 700 }}>✓ Screenshot attached</span>
                   <button
                     type="button"
-                    onClick={() => setProofImage(null)}
+                    disabled={saving || processing}
+                    onClick={() => { setProofImage(null); setProofChanged(true); }}
                     style={{ background: 'none', border: 'none', color: '#DC2626', fontWeight: 700, cursor: 'pointer', fontSize: 11 }}
                   >
                     Remove
@@ -199,14 +223,14 @@ export default function PaymentProofModal({
               type="button"
               variant="ghost"
               size="sm"
-              loading={saving}
+              disabled={processing} loading={saving}
               onClick={() => submitStatus('unpaid')}
               style={{ color: '#B91C1C', borderColor: '#FECACA' }}
             >
               Mark Unpaid
             </Button>
           )}
-          <Button type="button" size="sm" loading={saving} onClick={() => submitStatus('paid')}>
+          <Button type="button" size="sm" disabled={processing} loading={saving} onClick={() => submitStatus('paid')}>
             {payment.status === 'paid' ? 'Update Proof / Save' : '✓ Save Proof & Mark Paid'}
           </Button>
         </div>

@@ -1,3 +1,5 @@
+import { quantityJoin } from '@/lib/deliveryQuantity';
+import { todayIST } from '@/lib/dateUtils';
 import { NextRequest, NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
@@ -14,13 +16,17 @@ export async function GET(req: NextRequest) {
 
     // Get deliveries for this month
     const deliveries = await pool.query(
-      `SELECT dd.*, NULL as delivery_person_name
+      `SELECT dd.*, NULL as delivery_person_name,
+              CASE WHEN dd.status = 'skipped' THEN 0
+                   WHEN dd.date = $4 THEN COALESCE(dd.meal_qty_override, qty.plan_qty)
+                   ELSE dd.meal_qty_override END AS meal_qty
        FROM daily_deliveries dd
+       ${quantityJoin('$4', '$1')}
        WHERE dd.client_id = $1
          AND EXTRACT(YEAR  FROM dd.date) = $2
          AND EXTRACT(MONTH FROM dd.date) = $3
        ORDER BY dd.date DESC, dd.meal_type`,
-      [session.id, year, month]
+      [session.id, year, month, todayIST()]
     );
 
     // Get payment summary for this month

@@ -10,9 +10,13 @@ import Modal from '@/components/ui/Modal';
 import CustomConfirmModal from '@/components/ui/CustomConfirmModal';
 import WhatsAppReminderButton from '@/components/ui/WhatsAppReminderButton';
 import DietSchedulePicker, { defaultMixSchedule } from '@/components/ui/DietSchedulePicker';
+import QuantityStepper from '@/components/ui/QuantityStepper';
+import NameTitleInput from '@/components/ui/NameTitleInput';
+import MapPickerToggle from '@/components/public/MapPickerToggle';
+import { formatNameWithTitle, splitNameTitle, type NameTitle } from '@/lib/nameTitle';
 import PaymentProofModal, { type PaymentRecord } from '@/components/admin/PaymentProofModal';
 import { countServiceDays, addServiceDays } from '@/lib/dateUtils';
-import { swrFetch, invalidateCache } from '@/lib/clientCache';
+import { swrFetch, refreshCache, invalidateCache } from '@/lib/clientCache';
 import type { DietSchedule } from '@/types';
 
 interface ClientDetailProps {
@@ -68,6 +72,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   });
 
   const [editForm, setEditForm] = useState({
+    title: '' as NameTitle,
     name: '', phone_number: '', location: '', pincode: '', gmap_link: '', password: '', delivery_note: '',
     is_active: true,
     subscription_id: '',
@@ -84,21 +89,16 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
     subscribe_breakfast: false, subscribe_lunch: true, subscribe_dinner: false,
   });
 
-  const loadData = (bypassCache = false) => {
-    setLoading(true);
-    const unsub = swrFetch(`/api/admin/clients/${id}`, (json) => {
-      if (json.success) {
-        setData(json.data);
-      } else {
-        setError(json.error ?? 'Failed to load client');
-      }
-      setLoading(false);
-    }, { bypassCache });
-    return unsub;
-  };
-
   useEffect(() => {
-    const unsubData = loadData();
+    setLoading(true);
+    const unsubData = swrFetch(`/api/admin/clients/${id}`, (json) => {
+      setData(json.data);
+      setLoading(false);
+    }, { onError: () => {
+      setData(null);
+      setError('Failed to load client');
+      setLoading(false);
+    } });
     const unsubPkgs = swrFetch('/api/admin/packages', (json) => {
       setPackages(json.data ?? []);
     });
@@ -239,8 +239,10 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
     if (!data?.client) return;
     const c = data.client;
     const s = data.lunch_sub || data.subscription || data.dinner_sub;
+    const parsedName = splitNameTitle(c.name);
     setEditForm({
-      name: c.name,
+      title: parsedName.title,
+      name: parsedName.name,
       phone_number: c.phone_number || '',
       location: c.location || '',
       pincode: c.pincode || '',
@@ -328,9 +330,9 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       const json = await res.json();
       if (json.success) {
         invalidateCache('/api/admin/clients');
-        invalidateCache(`/api/admin/clients/${id}`);
+        invalidateCache('/api/admin/today');
         setShowRenewModal(false);
-        loadData(true);
+        void refreshCache(`/api/admin/clients/${id}`);
       } else {
         setError(json.error ?? 'Failed to renew subscription');
       }
@@ -340,20 +342,22 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   async function handleEdit() {
     setSaving(true); setError('');
     try {
+      const { title, ...restEdit } = editForm;
       const res = await fetch(`/api/admin/clients/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...editForm,
+          ...restEdit,
+          name: formatNameWithTitle(title, editForm.name),
           diet_schedule: editForm.diet_preference === 'Mix & Match' ? editForm.diet_schedule : {},
         }),
       });
       const json = await res.json();
       if (json.success) {
         invalidateCache('/api/admin/clients');
-        invalidateCache(`/api/admin/clients/${id}`);
+        invalidateCache('/api/admin/today');
         setShowEditModal(false);
-        loadData(true);
+        void refreshCache(`/api/admin/clients/${id}`);
       } else {
         setError(json.error ?? 'Failed to update details');
       }
@@ -395,10 +399,9 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       const json = await res.json();
       if (json.success) {
         invalidateCache('/api/admin/clients');
-        invalidateCache(`/api/admin/clients/${id}`);
         invalidateCache('/api/admin/today');
         setShowSkipModal(false);
-        loadData(true);
+        void refreshCache(`/api/admin/clients/${id}`);
       } else {
         setError(json.error ?? 'Failed to register skips');
       }
@@ -412,7 +415,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       const json = await res.json();
       if (json.success) {
         invalidateCache('/api/admin/clients');
-        invalidateCache(`/api/admin/clients/${id}`);
+        invalidateCache('/api/admin/today');
         setShowDeleteConfirm(false);
         router.push('/admin/clients');
       } else {
@@ -433,11 +436,10 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       const json = await res.json();
       if (json.success) {
         invalidateCache('/api/admin/clients');
-        invalidateCache(`/api/admin/clients/${id}`);
         invalidateCache('/api/admin/today');
         setSubToDelete(null);
         setShowEditModal(false);
-        loadData(true);
+        void refreshCache(`/api/admin/clients/${id}`);
       } else {
         setError(json.error ?? 'Failed to delete subscription');
       }
@@ -465,10 +467,9 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       const json = await res.json();
       if (json.success) {
         invalidateCache('/api/admin/clients');
-        invalidateCache(`/api/admin/clients/${id}`);
         invalidateCache('/api/admin/today');
         setMealToCancel(null);
-        loadData(true);
+        void refreshCache(`/api/admin/clients/${id}`);
       } else {
         setError(json.error ?? 'Failed to cancel meal');
       }
@@ -640,7 +641,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                   {client.diet_preference === 'Non-Veg'
                     ? '🔴 Non-Veg'
                     : client.diet_preference === 'Mix & Match'
-                    ? '🟢🔴 Mix & Match'
+                    ? '🟢🔴 Both (Select Days)'
                     : '🟢 Veg'}
                 </span>
                 {client.diet_preference === 'Mix & Match' && client.diet_schedule && (
@@ -1063,7 +1064,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                       variant={isPaid ? 'ghost' : 'primary'}
                       onClick={() => setSelectedPayment(p)}
                     >
-                      {isPaid ? (p.proof_image ? '📎 View / Edit Proof' : 'Edit Proof') : '📤 Upload Proof & Mark Paid'}
+                      {isPaid ? (p.has_proof ? '📎 View / Edit Proof' : 'Edit Proof') : '📤 Upload Proof & Mark Paid'}
                     </Button>
                   </div>
                 </div>
@@ -1291,24 +1292,36 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
           </div>
         )}
         {/* Box Quantities */}
-        <div style={{ display: 'flex', gap: 12, marginTop: 10, marginBottom: 12, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 14, marginTop: 10, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
           {renewForm.subscribe_breakfast && (
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700 }}>
-              Breakfast Qty:
-              <input type="number" min={1} max={10} value={renewForm.breakfast_qty} onChange={(e) => setRenewForm(f => ({ ...f, breakfast_qty: Math.max(1, parseInt(e.target.value || '1', 10)) }))} style={{ width: 52, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--color-border)' }} />
-            </label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 700 }}>
+              <span>Breakfast Qty:</span>
+              <QuantityStepper
+                ariaLabel="Breakfast quantity"
+                value={renewForm.breakfast_qty}
+                onChange={(v) => setRenewForm((f) => ({ ...f, breakfast_qty: v }))}
+              />
+            </div>
           )}
           {renewForm.subscribe_lunch && (
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700 }}>
-              Lunch Qty:
-              <input type="number" min={1} max={10} value={renewForm.lunch_qty} onChange={(e) => setRenewForm(f => ({ ...f, lunch_qty: Math.max(1, parseInt(e.target.value || '1', 10)) }))} style={{ width: 52, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--color-border)' }} />
-            </label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 700 }}>
+              <span>Lunch Qty:</span>
+              <QuantityStepper
+                ariaLabel="Lunch quantity"
+                value={renewForm.lunch_qty}
+                onChange={(v) => setRenewForm((f) => ({ ...f, lunch_qty: v }))}
+              />
+            </div>
           )}
           {renewForm.subscribe_dinner && (
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700 }}>
-              Dinner Qty:
-              <input type="number" min={1} max={10} value={renewForm.dinner_qty} onChange={(e) => setRenewForm(f => ({ ...f, dinner_qty: Math.max(1, parseInt(e.target.value || '1', 10)) }))} style={{ width: 52, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--color-border)' }} />
-            </label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 700 }}>
+              <span>Dinner Qty:</span>
+              <QuantityStepper
+                ariaLabel="Dinner quantity"
+                value={renewForm.dinner_qty}
+                onChange={(v) => setRenewForm((f) => ({ ...f, dinner_qty: v }))}
+              />
+            </div>
           )}
         </div>
         {renewForm.start_date && renewForm.end_date && (
@@ -1334,20 +1347,37 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
             { label: 'Phone Number *', key: 'phone_number', type: 'text' },
             { label: 'Location / Area', key: 'location', type: 'text' },
             { label: 'Pincode *', key: 'pincode', type: 'text' },
-            { label: 'Google Maps Link', key: 'gmap_link', type: 'text', placeholder: 'https://maps.app.goo.gl/...' },
             { label: 'Reset Password (leave blank to keep current)', key: 'password', type: 'password', placeholder: 'Enter new password to reset' },
             { label: 'Delivery Note', key: 'delivery_note', type: 'text' },
+            { label: 'Google Maps Link', key: 'gmap_link', type: 'text', placeholder: 'https://maps.app.goo.gl/...' },
           ].map(({ label, key, type, placeholder }) => (
-            <div key={key} style={key === 'delivery_note' ? { gridColumn: '1 / -1' } : undefined}>
+            <div key={key} style={key === 'delivery_note' || key === 'gmap_link' ? { gridColumn: '1 / -1' } : undefined}>
               <label style={fieldLabel}>{label}</label>
-              <input
-                type={type}
-                placeholder={placeholder}
-                value={(editForm as any)[key]}
-                onChange={(e) => setEditForm((f) => ({ ...f, [key]: e.target.value }))}
-                style={inputSm}
-                autoComplete="new-password"
-              />
+              {key === 'name' ? (
+                <NameTitleInput
+                  title={editForm.title}
+                  name={editForm.name}
+                  onTitleChange={(title) => setEditForm((f) => ({ ...f, title }))}
+                  onNameChange={(name) => setEditForm((f) => ({ ...f, name }))}
+                  inputStyle={inputSm}
+                />
+              ) : (
+                <input
+                  type={type}
+                  placeholder={placeholder}
+                  value={(editForm as any)[key]}
+                  onChange={(e) => setEditForm((f) => ({ ...f, [key]: e.target.value }))}
+                  style={inputSm}
+                  autoComplete="new-password"
+                />
+              )}
+              {key === 'gmap_link' && (
+                <MapPickerToggle
+                  gmapLink={editForm.gmap_link}
+                  areaHint={[editForm.location, editForm.pincode].filter(Boolean).join(' ')}
+                  onSelectLink={(link) => setEditForm((f) => ({ ...f, gmap_link: link }))}
+                />
+              )}
             </div>
           ))}
         </div>
@@ -1460,40 +1490,58 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
           )}
 
           {/* Checkboxes & Box Quantities */}
-          <div style={{ display: 'flex', gap: 16, marginTop: 12, flexWrap: 'wrap' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--color-text)', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={editForm.subscribe_breakfast}
-                onChange={(e) => setEditForm((f) => ({ ...f, subscribe_breakfast: e.target.checked }))}
-              />
-              Breakfast 🍳
+          <div style={{ display: 'flex', gap: 16, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--color-text)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={editForm.subscribe_breakfast}
+                  onChange={(e) => setEditForm((f) => ({ ...f, subscribe_breakfast: e.target.checked }))}
+                />
+                Breakfast ☕
+              </label>
               {editForm.subscribe_breakfast && (
-                <input type="number" min={1} max={10} value={editForm.breakfast_qty} onChange={(e) => setEditForm(f => ({ ...f, breakfast_qty: Math.max(1, parseInt(e.target.value || '1', 10)) }))} style={{ width: 46, padding: '2px 6px', borderRadius: 6, border: '1px solid var(--color-border)', fontSize: 12 }} />
+                <QuantityStepper
+                  ariaLabel="Edit breakfast quantity"
+                  value={editForm.breakfast_qty}
+                  onChange={(v) => setEditForm((f) => ({ ...f, breakfast_qty: v }))}
+                />
               )}
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--color-text)', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={editForm.subscribe_lunch}
-                onChange={(e) => setEditForm((f) => ({ ...f, subscribe_lunch: e.target.checked }))}
-              />
-              Lunch 🍱
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--color-text)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={editForm.subscribe_lunch}
+                  onChange={(e) => setEditForm((f) => ({ ...f, subscribe_lunch: e.target.checked }))}
+                />
+                Lunch 🍱
+              </label>
               {editForm.subscribe_lunch && (
-                <input type="number" min={1} max={10} value={editForm.lunch_qty} onChange={(e) => setEditForm(f => ({ ...f, lunch_qty: Math.max(1, parseInt(e.target.value || '1', 10)) }))} style={{ width: 46, padding: '2px 6px', borderRadius: 6, border: '1px solid var(--color-border)', fontSize: 12 }} />
+                <QuantityStepper
+                  ariaLabel="Edit lunch quantity"
+                  value={editForm.lunch_qty}
+                  onChange={(v) => setEditForm((f) => ({ ...f, lunch_qty: v }))}
+                />
               )}
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--color-text)', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={editForm.subscribe_dinner}
-                onChange={(e) => setEditForm((f) => ({ ...f, subscribe_dinner: e.target.checked }))}
-              />
-              Dinner 🌙
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--color-text)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={editForm.subscribe_dinner}
+                  onChange={(e) => setEditForm((f) => ({ ...f, subscribe_dinner: e.target.checked }))}
+                />
+                Dinner 🌙
+              </label>
               {editForm.subscribe_dinner && (
-                <input type="number" min={1} max={10} value={editForm.dinner_qty} onChange={(e) => setEditForm(f => ({ ...f, dinner_qty: Math.max(1, parseInt(e.target.value || '1', 10)) }))} style={{ width: 46, padding: '2px 6px', borderRadius: 6, border: '1px solid var(--color-border)', fontSize: 12 }} />
+                <QuantityStepper
+                  ariaLabel="Edit dinner quantity"
+                  value={editForm.dinner_qty}
+                  onChange={(v) => setEditForm((f) => ({ ...f, dinner_qty: v }))}
+                />
               )}
-            </label>
+            </div>
           </div>
         </div>
 
@@ -1623,8 +1671,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         onClose={() => setSelectedPayment(null)}
         onSaved={() => {
           invalidateCache('/api/admin/clients');
-          invalidateCache(`/api/admin/clients/${id}`);
-          loadData(true);
+          void refreshCache(`/api/admin/clients/${id}`);
         }}
       />
     </div>

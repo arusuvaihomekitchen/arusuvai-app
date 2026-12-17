@@ -63,6 +63,26 @@ export default function AdminBoxReturnsPage() {
     }
   }
 
+  async function markAllForClientReturned(ids: string[]) {
+    if (ids.length === 0) return;
+    setUpdatingId(ids[0]);
+    try {
+      await Promise.all(
+        ids.map((id) =>
+          fetch(`/api/admin/deliveries/${id}/box-return`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ box_return_status: 'returned' }),
+          })
+        )
+      );
+      invalidateCache('/api/admin/today');
+      await loadData();
+    } finally {
+      setUpdatingId(null);
+    }
+  }
+
   const filtered = rows.filter((r) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
@@ -73,6 +93,23 @@ export default function AdminBoxReturnsPage() {
       r.delivery_person_name?.toLowerCase().includes(q)
     );
   });
+
+  const groupedClients = Array.from(
+    filtered
+      .reduce((acc, row) => {
+        const grp = acc.get(row.client_id) || {
+          client_id: row.client_id,
+          client_name: row.client_name,
+          phone_number: row.phone_number,
+          location: row.location,
+          items: [] as BoxReturnRow[],
+        };
+        grp.items.push(row);
+        acc.set(row.client_id, grp);
+        return acc;
+      }, new Map<string, { client_id: string; client_name: string; phone_number: string; location: string; items: BoxReturnRow[] }>())
+      .values()
+  );
 
   return (
     <div style={{ animation: 'fadeIn 0.3s ease' }}>
@@ -170,71 +207,69 @@ export default function AdminBoxReturnsPage() {
 
       {loading ? (
         <div style={{ textAlign: 'center', padding: 40, color: 'var(--color-text-light)' }}>Loading box return records…</div>
-      ) : filtered.length === 0 ? (
+      ) : groupedClients.length === 0 ? (
         <div style={{ textAlign: 'center', padding: 40, background: 'white', borderRadius: 16, border: '1px solid var(--color-border)' }}>
           <div style={{ fontSize: 32, marginBottom: 8 }}>📦</div>
           <div style={{ fontWeight: 700, color: 'var(--color-text)' }}>No matching box records found</div>
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {filtered.map((r) => {
-            const isNotRet = r.box_return_status === 'not_returned';
-            const isRet = r.box_return_status === 'returned';
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {groupedClients.map((grp) => {
+            const unreturnedIds = grp.items.filter((i) => i.box_return_status !== 'returned').map((i) => i.id);
+            const hasNotRet = grp.items.some((i) => i.box_return_status === 'not_returned');
+            const allRet = unreturnedIds.length === 0;
             return (
               <div
-                key={r.id}
+                key={grp.client_id}
                 style={{
-                  background: isNotRet ? '#FEF2F2' : 'white',
-                  border: `1.5px solid ${isNotRet ? '#FCA5A5' : isRet ? '#BBF7D0' : '#FDE68A'}`,
-                  borderRadius: 14,
-                  padding: '12px 16px',
+                  background: hasNotRet ? '#FEF2F2' : 'white',
+                  border: `1.5px solid ${hasNotRet ? '#FCA5A5' : allRet ? '#BBF7D0' : '#FDE68A'}`,
+                  borderRadius: 16,
+                  padding: '14px 16px',
+                }}
+              >
+                {/* Grouped Client Header */}
+                <div style={{
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   flexWrap: 'wrap',
                   gap: 10,
-                }}
-              >
-                <div style={{ minWidth: 220 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <Link
-                      href={`/admin/clients/${r.client_id}`}
-                      style={{ fontWeight: 800, fontSize: 14.5, color: 'var(--color-text)', textDecoration: 'none' }}
-                    >
-                      {r.client_name}
-                    </Link>
-                    <span style={{
-                      fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 999,
-                      background: '#F3F4F6', color: '#374151',
-                    }}>
-                      {r.meal_type} · {new Date(`${String(r.date).slice(0, 10)}T12:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })}
-                    </span>
+                  paddingBottom: 10,
+                  marginBottom: 10,
+                  borderBottom: '1px solid rgba(0,0,0,0.06)',
+                }}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <Link
+                        href={`/admin/clients/${grp.client_id}`}
+                        style={{ fontWeight: 800, fontSize: 15.5, color: 'var(--color-text)', textDecoration: 'none' }}
+                      >
+                        {grp.client_name}
+                      </Link>
+                      <span style={{
+                        fontSize: 11, fontWeight: 800, padding: '2px 9px', borderRadius: 999,
+                        background: unreturnedIds.length > 0 ? '#FEE2E2' : '#DCFCE7',
+                        color: unreturnedIds.length > 0 ? '#991B1B' : '#166534',
+                      }}>
+                        {unreturnedIds.length > 0
+                          ? `${unreturnedIds.length} Box${unreturnedIds.length > 1 ? 'es' : ''} Pending`
+                          : `${grp.items.length} Returned`}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 3 }}>
+                      📞 {grp.phone_number} · 📍 {grp.location || '—'}
+                    </div>
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 3 }}>
-                    📞 {r.phone_number} · 📍 {r.location || '—'} {r.delivery_person_name ? `· 🛵 ${r.delivery_person_name}` : ''}
-                  </div>
-                </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span style={{
-                    padding: '4px 10px',
-                    borderRadius: 999,
-                    fontSize: 11.5,
-                    fontWeight: 800,
-                    background: isNotRet ? '#FEE2E2' : isRet ? '#DCFCE7' : '#FEF3C7',
-                    color: isNotRet ? '#991B1B' : isRet ? '#166534' : '#92400E',
-                  }}>
-                    {isNotRet ? '✕ Not Returned' : isRet ? '✓ Returned' : '⏳ Pending'}
-                  </span>
-
-                  {!isRet && (
+                  {unreturnedIds.length > 1 && (
                     <button
                       type="button"
-                      disabled={updatingId === r.id}
-                      onClick={() => updateStatus(r.id, 'returned')}
+                      disabled={updatingId !== null}
+                      onClick={() => markAllForClientReturned(unreturnedIds)}
                       style={{
-                        padding: '6px 12px',
-                        borderRadius: 8,
+                        padding: '7px 13px',
+                        borderRadius: 9,
                         border: 'none',
                         background: '#16A34A',
                         color: 'white',
@@ -243,26 +278,100 @@ export default function AdminBoxReturnsPage() {
                         cursor: 'pointer',
                       }}
                     >
-                      {updatingId === r.id ? 'Saving…' : '✓ Mark Returned'}
+                      {updatingId && unreturnedIds.includes(updatingId)
+                        ? 'Saving…'
+                        : `✓ Mark All Returned (${unreturnedIds.length})`}
                     </button>
                   )}
-                  <select
-                    value={r.box_return_status}
-                    disabled={updatingId === r.id}
-                    onChange={(e) => updateStatus(r.id, e.target.value as BoxReturnStatus)}
-                    style={{
-                      padding: '6px 8px',
-                      borderRadius: 8,
-                      border: '1px solid var(--color-border)',
-                      fontSize: 12,
-                      fontWeight: 600,
-                      background: 'white',
-                    }}
-                  >
-                    <option value="pending">Pending</option>
-                    <option value="returned">Returned</option>
-                    <option value="not_returned">Not Returned</option>
-                  </select>
+                </div>
+
+                {/* Individual Date Entries for this Client */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {grp.items.map((r) => {
+                    const isNotRet = r.box_return_status === 'not_returned';
+                    const isRet = r.box_return_status === 'returned';
+                    return (
+                      <div
+                        key={r.id}
+                        style={{
+                          background: 'white',
+                          border: `1px solid ${isNotRet ? '#FECACA' : isRet ? '#BBF7D0' : '#E5E7EB'}`,
+                          borderRadius: 10,
+                          padding: '9px 12px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span style={{
+                            fontSize: 12, fontWeight: 700, color: '#1F2937',
+                          }}>
+                            {new Date(`${String(r.date).slice(0, 10)}T12:00:00+05:30`).toLocaleDateString('en-IN', {
+                              day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata',
+                            })} · {r.meal_type}
+                          </span>
+                          {r.delivery_person_name && (
+                            <span style={{ fontSize: 11.5, color: 'var(--color-text-muted)' }}>
+                              🛵 {r.delivery_person_name}
+                            </span>
+                          )}
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span style={{
+                            padding: '3px 9px',
+                            borderRadius: 999,
+                            fontSize: 11,
+                            fontWeight: 800,
+                            background: isNotRet ? '#FEE2E2' : isRet ? '#DCFCE7' : '#FEF3C7',
+                            color: isNotRet ? '#991B1B' : isRet ? '#166534' : '#92400E',
+                          }}>
+                            {isNotRet ? '✕ Not Returned' : isRet ? '✓ Returned' : '⏳ Pending'}
+                          </span>
+
+                          {!isRet && (
+                            <button
+                              type="button"
+                              disabled={updatingId === r.id}
+                              onClick={() => updateStatus(r.id, 'returned')}
+                              style={{
+                                padding: '5px 11px',
+                                borderRadius: 8,
+                                border: 'none',
+                                background: '#16A34A',
+                                color: 'white',
+                                fontSize: 11.5,
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {updatingId === r.id ? 'Saving…' : '✓ Mark Returned'}
+                            </button>
+                          )}
+                          <select
+                            value={r.box_return_status}
+                            disabled={updatingId === r.id}
+                            onChange={(e) => updateStatus(r.id, e.target.value as BoxReturnStatus)}
+                            style={{
+                              padding: '5px 8px',
+                              borderRadius: 8,
+                              border: '1px solid var(--color-border)',
+                              fontSize: 11.5,
+                              fontWeight: 600,
+                              background: 'white',
+                            }}
+                          >
+                            <option value="pending">Pending</option>
+                            <option value="returned">Returned</option>
+                            <option value="not_returned">Not Returned</option>
+                          </select>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             );

@@ -15,7 +15,7 @@ export async function POST(req: NextRequest) {
     await pool.query(
       `UPDATE daily_deliveries
        SET delivery_person_id = $1, status = 'assigned', assigned_at = NOW()
-       WHERE id IN (${placeholders})`,
+       WHERE id IN (${placeholders}) AND status IN ('pending', 'assigned')`,
       [delivery_person_id, ...delivery_ids]
     );
 

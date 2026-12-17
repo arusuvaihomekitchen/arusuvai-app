@@ -8,8 +8,24 @@ import type { ApiResponse } from '@/types';
 export async function GET() {
   try {
     const result = await pool.query(
-      `SELECT
-         u.*,
+      `WITH plans AS (
+         SELECT DISTINCT ON (s.client_id, m.meal)
+                s.client_id, m.meal, s.id, s.start_date, s.end_date, s.status,
+                s.amount, s.type, s.subscribe_lunch, s.subscribe_dinner, s.subscribe_breakfast
+         FROM subscriptions s
+         CROSS JOIN LATERAL (VALUES
+           ('latest', true), ('Lunch', s.subscribe_lunch),
+           ('Dinner', s.subscribe_dinner), ('Breakfast', s.subscribe_breakfast)
+         ) m(meal, enabled)
+         WHERE m.enabled
+         ORDER BY s.client_id, m.meal,
+           (s.status = 'active' AND s.end_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date) DESC,
+           (m.meal <> 'latest' AND s.status = 'active') DESC,
+           s.end_date DESC, s.created_at DESC, s.id DESC
+       )
+       SELECT
+         u.id, u.name, u.phone_number, u.location, u.pincode, u.gmap_link,
+         u.username, u.delivery_note, u.is_active, u.diet_preference, u.diet_schedule,
          COALESCE(sl.id, sd.id, sb.id, s_latest.id) as sub_id,
          CASE
            WHEN sl.id IS NOT NULL AND sd.id IS NOT NULL AND sl.id = sd.id THEN sl.amount
@@ -35,7 +51,7 @@ export async function GET() {
          sb.start_date as bfast_start,
          sb.end_date as bfast_end,
          sb.status as bfast_status,
-         p.payment_id,
+         p.id as payment_id,
          p.status as payment_status,
          p.amount as payment_amount,
          p.month as payment_month,
@@ -43,71 +59,28 @@ export async function GET() {
          p.payment_method,
          p.payment_reference,
          p.payment_notes,
-         p.proof_image,
-         COALESCE(b_skips.count, 0) as breakfast_skips,
-         COALESCE(l_skips.count, 0) as lunch_skips,
-         COALESCE(d_skips.count, 0) as dinner_skips,
-         COALESCE(b_rem_skips.count, 0) as breakfast_rem_skips,
-         COALESCE(l_rem_skips.count, 0) as lunch_rem_skips,
-         COALESCE(d_rem_skips.count, 0) as dinner_rem_skips
+         (p.proof_image IS NOT NULL) as has_proof,
+         sk.breakfast_skips, sk.lunch_skips, sk.dinner_skips,
+         sk.breakfast_rem_skips, sk.lunch_rem_skips, sk.dinner_rem_skips
        FROM users u
+       LEFT JOIN plans sl ON sl.client_id = u.id AND sl.meal = 'Lunch'
+       LEFT JOIN plans sd ON sd.client_id = u.id AND sd.meal = 'Dinner'
+       LEFT JOIN plans sb ON sb.client_id = u.id AND sb.meal = 'Breakfast'
+       LEFT JOIN plans s_latest ON s_latest.client_id = u.id AND s_latest.meal = 'latest'
+       LEFT JOIN payments p ON p.client_id = u.id
+         AND p.year = EXTRACT(YEAR FROM COALESCE(sl.start_date, sd.start_date, s_latest.start_date))::int
+         AND p.month = EXTRACT(MONTH FROM COALESCE(sl.start_date, sd.start_date, s_latest.start_date))::int
        LEFT JOIN LATERAL (
-         SELECT * FROM subscriptions
-         WHERE client_id = u.id AND subscribe_lunch = true
-         ORDER BY (status = 'active' AND end_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date) DESC, (status = 'active') DESC, end_date DESC, created_at DESC LIMIT 1
-       ) sl ON true
-       LEFT JOIN LATERAL (
-         SELECT * FROM subscriptions
-         WHERE client_id = u.id AND subscribe_dinner = true
-         ORDER BY (status = 'active' AND end_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date) DESC, (status = 'active') DESC, end_date DESC, created_at DESC LIMIT 1
-       ) sd ON true
-       LEFT JOIN LATERAL (
-         SELECT * FROM subscriptions
-         WHERE client_id = u.id AND subscribe_breakfast = true
-         ORDER BY (status = 'active' AND end_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date) DESC, (status = 'active') DESC, end_date DESC, created_at DESC LIMIT 1
-       ) sb ON true
-       LEFT JOIN LATERAL (
-         SELECT * FROM subscriptions
-         WHERE client_id = u.id
-         ORDER BY (status = 'active' AND end_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date) DESC, end_date DESC, created_at DESC LIMIT 1
-       ) s_latest ON true
-       LEFT JOIN LATERAL (
-         SELECT id as payment_id, status, amount, month, year, payment_method, payment_reference, payment_notes, proof_image FROM payments
-         WHERE client_id = u.id 
-           AND year = EXTRACT(YEAR FROM COALESCE(sl.start_date, sd.start_date, s_latest.start_date))
-           AND month = EXTRACT(MONTH FROM COALESCE(sl.start_date, sd.start_date, s_latest.start_date))
-         LIMIT 1
-       ) p ON true
-       LEFT JOIN LATERAL (
-         SELECT COUNT(*) as count FROM skip_requests sr
-         WHERE sr.client_id = u.id AND sr.meal_type = 'Lunch' AND sr.status = 'approved' 
-           AND sr.date >= COALESCE(sl.start_date, s_latest.start_date)
-       ) l_skips ON true
-       LEFT JOIN LATERAL (
-         SELECT COUNT(*) as count FROM skip_requests sr
-         WHERE sr.client_id = u.id AND sr.meal_type = 'Lunch' AND sr.status = 'approved' 
-           AND sr.date >= GREATEST(CURRENT_DATE, COALESCE(sl.start_date, s_latest.start_date))
-       ) l_rem_skips ON true
-       LEFT JOIN LATERAL (
-         SELECT COUNT(*) as count FROM skip_requests sr
-         WHERE sr.client_id = u.id AND sr.meal_type = 'Dinner' AND sr.status = 'approved' 
-           AND sr.date >= COALESCE(sd.start_date, s_latest.start_date)
-       ) d_skips ON true
-       LEFT JOIN LATERAL (
-         SELECT COUNT(*) as count FROM skip_requests sr
-         WHERE sr.client_id = u.id AND sr.meal_type = 'Dinner' AND sr.status = 'approved' 
-           AND sr.date >= GREATEST(CURRENT_DATE, COALESCE(sd.start_date, s_latest.start_date))
-       ) d_rem_skips ON true
-       LEFT JOIN LATERAL (
-         SELECT COUNT(*) as count FROM skip_requests sr
-         WHERE sr.client_id = u.id AND sr.meal_type = 'Breakfast' AND sr.status = 'approved' 
-           AND sr.date >= COALESCE(sb.start_date, s_latest.start_date)
-       ) b_skips ON true
-       LEFT JOIN LATERAL (
-         SELECT COUNT(*) as count FROM skip_requests sr
-         WHERE sr.client_id = u.id AND sr.meal_type = 'Breakfast' AND sr.status = 'approved' 
-           AND sr.date >= GREATEST(CURRENT_DATE, COALESCE(sb.start_date, s_latest.start_date))
-       ) b_rem_skips ON true
+         SELECT
+           COUNT(*) FILTER (WHERE sr.meal_type = 'Breakfast' AND sr.date >= COALESCE(sb.start_date, s_latest.start_date)) AS breakfast_skips,
+           COUNT(*) FILTER (WHERE sr.meal_type = 'Lunch' AND sr.date >= COALESCE(sl.start_date, s_latest.start_date)) AS lunch_skips,
+           COUNT(*) FILTER (WHERE sr.meal_type = 'Dinner' AND sr.date >= COALESCE(sd.start_date, s_latest.start_date)) AS dinner_skips,
+           COUNT(*) FILTER (WHERE sr.meal_type = 'Breakfast' AND sr.date >= GREATEST(CURRENT_DATE, COALESCE(sb.start_date, s_latest.start_date))) AS breakfast_rem_skips,
+           COUNT(*) FILTER (WHERE sr.meal_type = 'Lunch' AND sr.date >= GREATEST(CURRENT_DATE, COALESCE(sl.start_date, s_latest.start_date))) AS lunch_rem_skips,
+           COUNT(*) FILTER (WHERE sr.meal_type = 'Dinner' AND sr.date >= GREATEST(CURRENT_DATE, COALESCE(sd.start_date, s_latest.start_date))) AS dinner_rem_skips
+         FROM skip_requests sr
+         WHERE sr.client_id = u.id AND sr.status = 'approved'
+       ) sk ON true
        WHERE u.role = 'client'
        ORDER BY u.name`
     );

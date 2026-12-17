@@ -14,7 +14,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     await pool.query(
       `UPDATE daily_deliveries 
        SET status = 'pending', delivery_person_id = NULL, assigned_at = NULL 
-       WHERE id = $1`,
+       WHERE id = $1 AND status = 'assigned'`,
       [id]
     );
 

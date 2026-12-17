@@ -12,9 +12,9 @@ interface DietSchedulePickerProps {
 }
 
 const PREF_OPTIONS: { value: DietPreference; label: string; badge: string }[] = [
-  { value: 'Veg', label: 'Everyday Veg', badge: '🟢' },
-  { value: 'Non-Veg', label: 'Everyday Non-Veg', badge: '🔴' },
-  { value: 'Mix & Match', label: 'Mix & Match (Select Days)', badge: '🟢🔴' },
+  { value: 'Veg', label: 'Veg', badge: '🟢' },
+  { value: 'Non-Veg', label: 'Non-Veg', badge: '🔴' },
+  { value: 'Mix & Match', label: 'Both (Select Days)', badge: '🟢🔴' },
 ];
 
 export function defaultMixSchedule(): DietSchedule {

@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState } from 'react';
 import Badge from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
 import Modal from '@/components/ui/Modal';
 import CustomDropdown from '@/components/ui/CustomDropdown';
+import QuantityStepper from '@/components/ui/QuantityStepper';
 import CustomConfirmModal from '@/components/ui/CustomConfirmModal';
 import type { BoxReturnStatus, DailyDelivery, MealChoice } from '@/types';
 
@@ -15,9 +16,11 @@ type TodayRow = DailyDelivery & {
   has_alternative?: boolean;
   alt_title?: string;
   selected_meal_label?: string;
-  meal_qty?: number;
+  meal_qty: number;
+  plan_qty: number;
+  meal_qty_override: number | null;
 };
-import { swrFetch, invalidateCache } from '@/lib/clientCache';
+import { swrFetch, refreshCache, invalidateCache } from '@/lib/clientCache';
 
 function dateStr(d: Date) {
   return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -29,6 +32,9 @@ function formatDateDisplay(iso: string) {
   const label = d.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
   return isToday ? `Today — ${label}` : label;
 }
+
+type BoxAction = 'skip' | 'add' | 'restore';
+const boxes = (count: number) => `${count} ${count === 1 ? 'box' : 'boxes'}`;
 
 type MealTab = 'Breakfast' | 'Lunch' | 'Dinner';
 
@@ -44,22 +50,32 @@ export default function AdminTodayPage() {
   const [showSkipSelectedModal, setShowSkipSelectedModal] = useState(false);
   const [skippingAll, setSkippingAll] = useState(false);
   const [skippingSelected, setSkippingSelected] = useState(false);
-  const [confirmSkipDelivery, setConfirmSkipDelivery] = useState<DailyDelivery | null>(null);
+  const [adjustment, setAdjustment] = useState<{ delivery: TodayRow; action: BoxAction } | null>(null);
 
-  const loadDeliveries = useCallback((bypassCache = false) => {
-    setLoading(true);
-    const unsub = swrFetch(`/api/admin/today?date=${date}`, (json) => {
-      setDeliveries(json.data ?? []);
-      setLoading(false);
-    }, { bypassCache });
-    return unsub;
-  }, [date]);
+  const deliveriesUrl = `/api/admin/today?date=${date}`;
+  const [loadError, setLoadError] = useState('');
 
   useEffect(() => {
     setSelected(new Set());
-    const unsub = loadDeliveries();
-    return unsub;
-  }, [loadDeliveries]);
+    setLoading(true);
+    setLoadError('');
+    setDeliveries([]);
+    return swrFetch(deliveriesUrl, (json) => {
+      setDeliveries(json.data ?? []);
+      setLoading(false);
+      setLoadError('');
+    }, { onError: () => {
+      setLoading(false);
+      setLoadError('Could not refresh deliveries.');
+    } });
+  }, [deliveriesUrl]);
+
+  function refreshDeliveries({ skipChanged = false, sync = false } = {}) {
+    // Approved skips can change eligibility on other service dates.
+    if (skipChanged) invalidateCache('/api/admin/clients');
+    invalidateCache(skipChanged ? '/api/admin/today' : deliveriesUrl);
+    void refreshCache(deliveriesUrl, sync ? deliveriesUrl : `${deliveriesUrl}&skipSync=1`);
+  }
 
   useEffect(() => {
     const unsub = swrFetch('/api/admin/delivery-persons', (json) => {
@@ -77,9 +93,7 @@ export default function AdminTodayPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ date, meal_type: mealTab }),
     });
-    invalidateCache('/api/admin/today');
-    invalidateCache('/api/admin/clients');
-    loadDeliveries(true);
+    refreshDeliveries({ skipChanged: true });
     setSkippingAll(false);
   }
 
@@ -100,9 +114,7 @@ export default function AdminTodayPage() {
       alert(json.error || 'Bulk skip failed');
     }
     setSelected(new Set());
-    invalidateCache('/api/admin/today');
-    invalidateCache('/api/admin/clients');
-    loadDeliveries(true);
+    refreshDeliveries({ skipChanged: true });
     setSkippingSelected(false);
   }
 
@@ -112,9 +124,7 @@ export default function AdminTodayPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: 'approved' }),
     });
-    invalidateCache('/api/admin/today');
-    invalidateCache('/api/admin/clients');
-    loadDeliveries(true);
+    refreshDeliveries({ skipChanged: true });
   }
 
   async function rejectSkip(skipId: string) {
@@ -123,30 +133,7 @@ export default function AdminTodayPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: 'rejected' }),
     });
-    invalidateCache('/api/admin/today');
-    loadDeliveries(true);
-  }
-
-  async function adminSkip(delivery: DailyDelivery) {
-    await fetch('/api/admin/skip-admin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ client_id: delivery.client_id, date: delivery.date, meal_type: delivery.meal_type }),
-    });
-    invalidateCache('/api/admin/today');
-    invalidateCache('/api/admin/clients');
-    loadDeliveries(true);
-  }
-
-  async function restoreDelivery(delivery: DailyDelivery) {
-    await fetch('/api/admin/restore-delivery', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ client_id: delivery.client_id, date: delivery.date, meal_type: delivery.meal_type }),
-    });
-    invalidateCache('/api/admin/today');
-    invalidateCache('/api/admin/clients');
-    loadDeliveries(true);
+    refreshDeliveries();
   }
 
   async function bulkAssign() {
@@ -158,14 +145,14 @@ export default function AdminTodayPage() {
     });
     setShowAssignModal(false);
     setSelected(new Set());
-    invalidateCache('/api/admin/today');
     invalidateCache('/api/admin/delivery-persons');
-    loadDeliveries(true);
+    refreshDeliveries();
   }
 
   const [listFilter, setListFilter] = useState<'all' | 'unassigned' | 'assigned' | 'delivered' | 'skipped' | 'pending_skips' | 'unreturned_boxes'>('all');
   const [filterPerson, setFilterPerson] = useState<string>('all');
   const [dietFilter, setDietFilter] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
 
   async function overrideMealChoice(deliveryId: string, mealChoice: MealChoice) {
     await fetch(`/api/admin/deliveries/${deliveryId}/meal-choice`, {
@@ -173,8 +160,7 @@ export default function AdminTodayPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ meal_choice: mealChoice }),
     });
-    invalidateCache('/api/admin/today');
-    loadDeliveries(true);
+    refreshDeliveries();
   }
 
   async function updateBoxReturnStatus(deliveryId: string, boxReturnStatus: BoxReturnStatus) {
@@ -183,8 +169,7 @@ export default function AdminTodayPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ box_return_status: boxReturnStatus }),
     });
-    invalidateCache('/api/admin/today');
-    loadDeliveries(true);
+    refreshDeliveries();
   }
 
   const baseFiltered = deliveries.filter((d) => d.meal_type === mealTab);
@@ -195,9 +180,20 @@ export default function AdminTodayPage() {
     ? baseFiltered
     : baseFiltered.filter(d => getRowDiet(d) === dietFilter);
 
-  const filtered = filterPerson === 'all' 
+  const personFiltered = filterPerson === 'all'
     ? dietFiltered 
     : dietFiltered.filter(d => d.delivery_person_id === filterPerson);
+
+  const q = searchQuery.trim().toLowerCase();
+  const filtered = !q
+    ? personFiltered
+    : personFiltered.filter((d) =>
+        (d.client_name || '').toLowerCase().includes(q) ||
+        (d.phone_number || '').toLowerCase().includes(q) ||
+        (d.location || '').toLowerCase().includes(q) ||
+        (d.pincode || '').toLowerCase().includes(q) ||
+        (d.delivery_person_name || '').toLowerCase().includes(q)
+      );
 
   const toDeliver = filtered.filter((d) => ['pending', 'assigned'].includes(d.status));
   const completedRows = filtered.filter((d) => ['delivered', 'not_available', 'skipped'].includes(d.status));
@@ -369,7 +365,7 @@ export default function AdminTodayPage() {
       <div style={{
         display: 'flex', gap: 6,
         background: 'white', border: '1px solid var(--color-border)',
-        borderRadius: 14, padding: 5, marginBottom: 14,
+        borderRadius: 14, padding: 5, marginBottom: 12,
       }}>
         {(['Breakfast', 'Lunch', 'Dinner'] as MealTab[]).map((tab) => {
           const count = deliveries.filter((d) => d.meal_type === tab).length;
@@ -383,10 +379,69 @@ export default function AdminTodayPage() {
                 fontSize: 13, fontWeight: mealTab === tab ? 700 : 600, cursor: 'pointer',
               }}
             >
-              {tab === 'Breakfast' ? '🍳' : tab === 'Lunch' ? '🍱' : '🌙'} {tab} ({count})
+              {tab === 'Breakfast' ? '☕' : tab === 'Lunch' ? '🍱' : '🌙'} {tab} ({count})
             </button>
           );
         })}
+      </div>
+
+      {/* Search bar */}
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        background: 'white',
+        border: '1.5px solid var(--color-border)',
+        borderRadius: 12,
+        padding: '8px 12px',
+        marginBottom: 14,
+      }}>
+        <span style={{ fontSize: 14, color: 'var(--color-text-light)' }}>🔍</span>
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Search Today's List by client name, phone, area, pincode, or rider..."
+          style={{
+            flex: 1,
+            border: 'none',
+            outline: 'none',
+            fontSize: 13.5,
+            background: 'transparent',
+            color: 'var(--color-text)',
+          }}
+        />
+        {searchQuery.trim() && (
+          <>
+            <span style={{
+              fontSize: 11,
+              fontWeight: 700,
+              color: 'var(--color-primary)',
+              background: 'var(--color-primary-light)',
+              padding: '3px 8px',
+              borderRadius: 999,
+              whiteSpace: 'nowrap',
+            }}>
+              {filtered.length} found
+            </span>
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              style={{
+                padding: '4px 9px',
+                borderRadius: 8,
+                border: '1px solid var(--color-border)',
+                background: '#F9FAFB',
+                color: 'var(--color-text-muted)',
+                fontSize: 11.5,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              ✕ Clear
+            </button>
+          </>
+        )}
       </div>
 
       {unreturnedBoxes.length > 0 && (
@@ -442,6 +497,11 @@ export default function AdminTodayPage() {
         </div>
       )}
 
+      {loadError && (
+        <div role="alert">
+          {loadError} <button type="button" onClick={() => refreshDeliveries({ sync: true })}>Retry</button>
+        </div>
+      )}
       {loading ? (
         <div style={{ textAlign: 'center', padding: 40, color: 'var(--color-text-light)' }}>Loading deliveries…</div>
       ) : (
@@ -492,11 +552,10 @@ export default function AdminTodayPage() {
                               onToggle={() => toggleSelect(d.id)}
                               onApproveSkip={() => d.skip_req_id && approveSkip(d.skip_req_id)}
                               onRejectSkip={() => d.skip_req_id && rejectSkip(d.skip_req_id)}
-                              onAdminSkip={() => setConfirmSkipDelivery(d)}
+                              onAdjust={action => setAdjustment({ delivery: d, action })}
                               onOverrideMeal={(choice) => overrideMealChoice(d.id, choice)}
                               onRefresh={() => {
-                                invalidateCache('/api/admin/today');
-                                loadDeliveries(true);
+                                refreshDeliveries();
                               }}
                             />
                           ))}
@@ -519,7 +578,7 @@ export default function AdminTodayPage() {
                 <CompletedRow
                   key={d.id}
                   delivery={d}
-                  onRestore={() => restoreDelivery(d)}
+                  onRestore={() => setAdjustment({ delivery: d, action: 'restore' })}
                   onUpdateBoxReturn={(status) => updateBoxReturnStatus(d.id, status)}
                 />
               ))}
@@ -530,7 +589,7 @@ export default function AdminTodayPage() {
             <div style={{ textAlign: 'center', padding: '60px 0', color: 'var(--color-text-light)' }}>
               <div style={{ fontSize: 40, marginBottom: 12 }}>🔍</div>
               <div style={{ fontSize: 14, fontWeight: 600 }}>No deliveries match the selected filters.</div>
-              <div style={{ fontSize: 12, marginTop: 6 }}>Try changing the Diet or Delivery Person filter.</div>
+              <div style={{ fontSize: 12, marginTop: 6 }}>Try changing the search text, Diet, or Delivery Person filter.</div>
             </div>
           )}
 
@@ -576,8 +635,7 @@ export default function AdminTodayPage() {
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ diet_override: newDiet })
                     });
-                    invalidateCache('/api/admin/today');
-                    loadDeliveries(true);
+                    refreshDeliveries();
                   }}
                   style={{
                     fontSize: 10, fontWeight: 800, padding: '4px 8px', borderRadius: 6, cursor: 'pointer',
@@ -648,33 +706,113 @@ export default function AdminTodayPage() {
         </div>
       </Modal>
 
-      <CustomConfirmModal
-        open={confirmSkipDelivery !== null}
-        onClose={() => setConfirmSkipDelivery(null)}
-        onConfirm={async () => {
-          if (!confirmSkipDelivery) return;
-          await adminSkip(confirmSkipDelivery);
-          setConfirmSkipDelivery(null);
-        }}
-        title="Confirm Skip for User"
-        message={`Are you sure you want to skip ${confirmSkipDelivery?.meal_type} on ${confirmSkipDelivery ? formatDateDisplay(confirmSkipDelivery.date) : ''} for ${confirmSkipDelivery?.client_name}?`}
-        confirmText="Skip Meal"
-        variant="danger"
-      />
+      {adjustment && (
+        <BoxAdjustmentModal
+          {...adjustment}
+          onClose={() => setAdjustment(null)}
+          onRefresh={(sync) => refreshDeliveries({ skipChanged: sync, sync })}
+          onSaved={(fullSkip) => {
+            const { delivery } = adjustment;
+            setAdjustment(null);
+            setSelected(previous => {
+              const next = new Set(previous);
+              next.delete(delivery.id);
+              return next;
+            });
+            refreshDeliveries({ skipChanged: fullSkip, sync: delivery.status === 'skipped' });
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function BoxAdjustmentModal({ delivery, action, onClose, onSaved, onRefresh }: {
+  delivery: TodayRow;
+  action: BoxAction;
+  onClose: () => void;
+  onSaved: (fullSkip: boolean) => void;
+  onRefresh: (sync: boolean) => void;
+}) {
+  const [count, setCount] = useState(1);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const current = delivery.meal_qty;
+  const restoring = action === 'restore';
+  const skipping = action === 'skip';
+  const next = restoring ? delivery.plan_qty : skipping ? current - count : current + count;
+  const title = restoring ? 'Restore regular quantity' : skipping ? 'Skip for user' : 'Add extra boxes';
+  const confirm = restoring ? 'Restore' : `${skipping ? 'Skip' : 'Add'} ${boxes(count)}`;
+
+  async function save() {
+    if (saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      const res = await fetch(restoring ? '/api/admin/restore-delivery' : '/api/admin/skip-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          delivery_id: delivery.id, client_id: delivery.client_id, date: delivery.date,
+          meal_type: delivery.meal_type, expected_qty: current, expected_plan_qty: delivery.plan_qty,
+          skip_qty: skipping ? count : undefined,
+          add_qty: action === 'add' ? count : undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setError(json.error || 'Could not update this delivery.');
+        if (res.status === 409) onRefresh(true);
+        return;
+      }
+      onSaved(current === 0 || next === 0);
+    } catch {
+      setError('Could not confirm the change. Check the list before retrying.');
+      onRefresh(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <CustomConfirmModal
+      open onClose={onClose} onConfirm={save} loading={saving}
+      title={title} confirmText={confirm} variant={skipping ? 'danger' : 'primary'}
+      message={`${delivery.client_name} · ${delivery.meal_type} · ${formatDateDisplay(delivery.date)}`}
+    >
+      <div style={{ borderRadius: 12, background: '#F7F8F6', padding: 14, fontSize: 14 }}>
+        <div>Currently scheduled · <strong>{boxes(current)}</strong></div>
+        {!restoring && (!skipping || current > 1) && (
+          <fieldset disabled={saving} style={{ border: 0, margin: '12px 0 0', padding: 0 }}>
+            <legend style={{ fontSize: 12, margin: '0 auto 6px' }}>{skipping ? 'Boxes to skip' : 'Extra boxes'}</legend>
+            <QuantityStepper value={count} onChange={setCount} max={skipping ? current : 10}
+              ariaLabel={skipping ? 'boxes to skip' : 'extra boxes'} />
+          </fieldset>
+        )}
+        <div aria-live="polite" style={{ fontWeight: 800, marginTop: 10, color: next ? '#166534' : '#B91C1C' }}>
+          {next ? `Deliver ${boxes(next)} on this date` : `Skip the entire ${delivery.meal_type.toLowerCase()} delivery`}
+        </div>
+      </div>
+      <p style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 0 }}>
+        {next === 0 ? 'A full skip adds one service day.' : current === 0
+          ? 'This reverses the full skip and its service day extension.'
+          : 'This date only. No automatic charge, credit or extension.'}
+      </p>
+      {error && <div role="alert" style={{ marginTop: 12, fontSize: 13, color: '#B91C1C' }}>{error}</div>}
+    </CustomConfirmModal>
   );
 }
 
 function DeliveryRow({
   delivery: d, selected, onToggle,
-  onApproveSkip, onRejectSkip, onAdminSkip, onOverrideMeal, onRefresh,
+  onApproveSkip, onRejectSkip, onAdjust, onOverrideMeal, onRefresh,
 }: {
   delivery: TodayRow;
   selected: boolean;
   onToggle: () => void;
   onApproveSkip: () => void;
   onRejectSkip: () => void;
-  onAdminSkip: () => void;
+  onAdjust: (action: BoxAction) => void;
   onOverrideMeal: (choice: MealChoice) => void;
   onRefresh: () => void;
 }) {
@@ -699,14 +837,15 @@ function DeliveryRow({
         <div style={{ flex: 1 }}>
           <div className="mobile-stack" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
             <div className="mobile-stack" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 14, fontWeight: 800, color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: 14, fontWeight: 800, color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 {d.client_name}
-                {(d.meal_qty || 1) > 1 && (
+                {(d.meal_qty > 1 || d.meal_qty_override != null) && (
                   <span style={{
                     fontSize: 10, fontWeight: 800, padding: '2px 7px', borderRadius: 4,
                     background: '#FEF3C7', color: '#92400E', border: '1px solid #FDE68A',
                   }}>
-                    ×{d.meal_qty} Boxes
+                    ×{boxes(d.meal_qty)}
+                    {d.meal_qty !== d.plan_qty && ` · ${Math.abs(d.plan_qty - d.meal_qty)} ${d.meal_qty < d.plan_qty ? 'skipped' : 'extra'}`}
                   </span>
                 )}
                 <span style={{
@@ -774,7 +913,13 @@ function DeliveryRow({
               </>
             )}
             {!hasPendingSkip && (
-              <button onClick={onAdminSkip} style={ghostSmStyle}>Skip for user</button>
+              <>
+                <button onClick={() => onAdjust('skip')} style={ghostSmStyle}>Skip for user</button>
+                <button onClick={() => onAdjust('add')} style={ghostSmStyle}>+ Add boxes</button>
+                {d.meal_qty_override != null && (
+                  <button onClick={() => onAdjust('restore')} style={restoreBtnStyle}>Restore {boxes(d.plan_qty)}</button>
+                )}
+              </>
             )}
             {d.has_alternative && (
               <button
@@ -826,6 +971,7 @@ function CompletedRow({
       <div>
         <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text)', display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
           {d.client_name}
+          {!isSkipped && <span>×{boxes(d.meal_qty)}</span>}
           <span style={{ fontSize: 9 }}>{rowDiet === 'Non-Veg' ? '🔴' : '🟢'}</span>
           {!isSkipped && (
             <span style={{

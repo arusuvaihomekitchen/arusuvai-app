@@ -8,10 +8,15 @@ import Button from '@/components/ui/Button';
 import Modal from '@/components/ui/Modal';
 import WhatsAppReminderButton from '@/components/ui/WhatsAppReminderButton';
 import DietSchedulePicker, { defaultMixSchedule } from '@/components/ui/DietSchedulePicker';
+import { describeMeals } from '@/lib/mealQuantities';
+import QuantityStepper from '@/components/ui/QuantityStepper';
+import NameTitleInput from '@/components/ui/NameTitleInput';
+import MapPickerToggle from '@/components/public/MapPickerToggle';
+import { formatNameWithTitle, splitNameTitle, type NameTitle } from '@/lib/nameTitle';
 import PaymentProofModal, { type PaymentRecord } from '@/components/admin/PaymentProofModal';
 import WhatsAppTemplatesModal from '@/components/admin/WhatsAppTemplatesModal';
 import { countServiceDays, addServiceDays } from '@/lib/dateUtils';
-import { swrFetch, invalidateCache } from '@/lib/clientCache';
+import { swrFetch, refreshCache, invalidateCache } from '@/lib/clientCache';
 import type { DietSchedule, OnboardingRequest } from '@/types';
 
 function calculateEndDate(startDateStr: string, serviceDays: number): string {
@@ -43,7 +48,7 @@ interface ClientRow {
   payment_method?: string;
   payment_reference?: string;
   payment_notes?: string;
-  proof_image?: string;
+  has_proof?: boolean;
   subscribe_lunch?: boolean;
   subscribe_dinner?: boolean;
   subscribe_breakfast?: boolean;
@@ -80,6 +85,7 @@ export default function AdminClientsPage() {
   const [reviewingOnb, setReviewingOnb] = useState<string | null>(null);
   const [selectedOnb, setSelectedOnb] = useState<OnboardingRequest | null>(null);
   const [onbEdit, setOnbEdit] = useState({
+    title: '' as NameTitle,
     name: '',
     phone_number: '',
     location: '',
@@ -115,6 +121,7 @@ export default function AdminClientsPage() {
   };
 
   const [form, setForm] = useState({
+    title: '' as NameTitle,
     name: '', phone_number: '', location: '', pincode: '', gmap_link: '',
     password: '', delivery_note: '',
     sub_amount: '', sub_start: '', sub_end: '',
@@ -222,25 +229,34 @@ export default function AdminClientsPage() {
     });
   }
 
-  const loadClients = (bypassCache = false) => {
-    setLoading(true);
-    swrFetch('/api/admin/onboarding', (json) => {
-      if (json.success) setOnboardingReqs(json.data ?? []);
-    }, { bypassCache });
-    const unsub = swrFetch('/api/admin/clients', (json) => {
+  const [loadError, setLoadError] = useState('');
+  useEffect(() => {
+    const unsubOnboarding = swrFetch('/api/admin/onboarding', (json) => {
+      setOnboardingReqs(json.data ?? []);
+    });
+    const unsubClients = swrFetch('/api/admin/clients', (json) => {
       setClients(json.data ?? []);
+      setLoadError('');
       setLoading(false);
-    }, { bypassCache });
-    return unsub;
-  };
+    }, { onError: () => {
+      setLoadError('Could not refresh clients.');
+      setLoading(false);
+    } });
+    return () => {
+      unsubOnboarding();
+      unsubClients();
+    };
+  }, []);
 
   function openReviewOnboarding(req: OnboardingRequest) {
     const startDefault = (req.preferred_start_date ? String(req.preferred_start_date).slice(0, 10) : todayStr);
     const matchingPkg = packages.find((p) => p.id === req.package_id || p.name === req.package_name);
     const pkgDays = Number(matchingPkg?.days || 26);
+    const parsedName = splitNameTitle(req.name);
     setSelectedOnb(req);
     setOnbEdit({
-      name: req.name || '',
+      title: parsedName.title,
+      name: parsedName.name,
       phone_number: req.phone_number || '',
       location: [req.address_line, req.location].filter(Boolean).join(', '),
       pincode: req.pincode || '',
@@ -249,9 +265,9 @@ export default function AdminClientsPage() {
       diet_preference: req.diet_preference || 'Veg',
       diet_schedule: (req.diet_schedule && Object.keys(req.diet_schedule).length > 0 ? req.diet_schedule : defaultMixSchedule()) as DietSchedule,
       meal_types: Array.isArray(req.meal_types) && req.meal_types.length > 0 ? req.meal_types : ['Lunch'],
-      breakfast_qty: 1,
-      lunch_qty: 1,
-      dinner_qty: 1,
+      breakfast_qty: req.breakfast_qty ?? 1,
+      lunch_qty: req.lunch_qty ?? 1,
+      dinner_qty: req.dinner_qty ?? 1,
       package_name: req.package_name || matchingPkg?.name || 'Monthly',
       amount: String(req.estimated_amount ?? matchingPkg?.price ?? ''),
       start_date: startDefault,
@@ -275,17 +291,14 @@ export default function AdminClientsPage() {
         setSelectedOnb(null);
       }
       invalidateCache('/api/admin/onboarding');
+      void refreshCache('/api/admin/onboarding');
+      invalidateCache('/api/admin/today');
       invalidateCache('/api/admin/clients');
-      loadClients(true);
+      void refreshCache('/api/admin/clients');
     } finally {
       setReviewingOnb(null);
     }
   }
-
-  useEffect(() => {
-    const unsub = loadClients();
-    return unsub;
-  }, []);
 
   const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
@@ -406,11 +419,13 @@ export default function AdminClientsPage() {
         };
       }
 
+      const fullName = formatNameWithTitle(form.title, form.name);
+
       const res = await fetch('/api/admin/clients', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: form.name,
+          name: fullName,
           phone_number: form.phone_number,
           location: form.location,
           pincode: form.pincode,
@@ -426,6 +441,7 @@ export default function AdminClientsPage() {
       if (data.success) {
         setShowAddForm(false);
         setForm({
+          title: '',
           name:'', phone_number:'', location:'', pincode:'', gmap_link:'', password:'', delivery_note:'',
           sub_amount:'', sub_start:'', sub_end:'',
           subscribe_breakfast: false,
@@ -434,8 +450,9 @@ export default function AdminClientsPage() {
           diet_schedule: defaultMixSchedule(),
         });
         invalidateCache('/api/admin/clients');
+        invalidateCache('/api/admin/today');
         setSelectedPkgIds([]);
-        loadClients(true);
+        void refreshCache('/api/admin/clients');
       } else {
         setError(data.error ?? 'Failed to add client');
       }
@@ -562,7 +579,7 @@ export default function AdminClientsPage() {
                     )}
                   </div>
                   <div>
-                    <strong>Meals:</strong> {(req.meal_types || []).join(', ')} · <strong>Diet:</strong> {req.diet_preference}
+                    <strong>Meals:</strong> {describeMeals(req)} · <strong>Diet:</strong> {req.diet_preference}
                     {req.diet_preference === 'Mix & Match' && req.diet_schedule && (
                       <span style={{ color: 'var(--color-text-muted)', marginLeft: 6 }}>
                         ({['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
@@ -647,20 +664,31 @@ export default function AdminClientsPage() {
           {error && <div style={errorStyle}>{error}</div>}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
             {[
-              { label: 'Full Name *', key: 'name', placeholder: 'e.g. Ramesh Kumar' },
-              { label: 'Phone Number *', key: 'phone_number', placeholder: 'e.g. 8667670695' },
+              { label: 'Full Name *', key: 'name', placeholder: 'Enter full name' },
+              { label: 'Phone Number *', key: 'phone_number', placeholder: 'e.g. 90000 00000' },
               { label: 'Location / Area', key: 'location', placeholder: 'e.g. Anna Nagar' },
               { label: 'Password *', key: 'password', placeholder: 'Initial password' },
               { label: 'Delivery Note', key: 'delivery_note', placeholder: 'e.g. Gate 2, ring bell' },
             ].map(({ label, key, placeholder }) => (
               <div key={key} style={key === 'delivery_note' ? { gridColumn: '1 / -1' } : undefined}>
                 <label style={fieldLabel}>{label}</label>
-                <input
-                  placeholder={placeholder}
-                  value={(form as any)[key]}
-                  onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))}
-                  style={inputSm}
-                />
+                {key === 'name' ? (
+                  <NameTitleInput
+                    title={form.title}
+                    name={form.name}
+                    onTitleChange={(title) => setForm((f) => ({ ...f, title }))}
+                    onNameChange={(name) => setForm((f) => ({ ...f, name }))}
+                    placeholder={placeholder}
+                    inputStyle={inputSm}
+                  />
+                ) : (
+                  <input
+                    placeholder={placeholder}
+                    value={(form as any)[key]}
+                    onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))}
+                    style={inputSm}
+                  />
+                )}
               </div>
             ))}
             <div style={{ gridColumn: '1 / -1' }}>
@@ -677,6 +705,11 @@ export default function AdminClientsPage() {
               <div style={{ marginTop: 12 }}>
                 <label style={fieldLabel}>Google Maps Link (Optional)</label>
                 <input placeholder="e.g. https://maps.app.goo.gl/..." value={form.gmap_link} onChange={(e) => setForm(f => ({ ...f, gmap_link: e.target.value }))} style={inputSm} />
+                <MapPickerToggle
+                  gmapLink={form.gmap_link}
+                  areaHint={[form.location, form.pincode].filter(Boolean).join(' ')}
+                  onSelectLink={(link) => setForm((f) => ({ ...f, gmap_link: link }))}
+                />
               </div>
             </div>
             <div style={{ gridColumn: '1 / -1', marginTop: 8 }}>
@@ -935,6 +968,11 @@ export default function AdminClientsPage() {
       </div>
 
       {/* Client cards / List view */}
+      {loadError && (
+        <div role="alert">
+          {loadError} <button type="button" onClick={() => void refreshCache('/api/admin/clients')}>Retry</button>
+        </div>
+      )}
       {loading ? (
         <div style={{ textAlign: 'center', padding: 40, color: 'var(--color-text-light)' }}>Loading…</div>
       ) : viewMode === 'list' ? (
@@ -1019,7 +1057,7 @@ export default function AdminClientsPage() {
                                   payment_method: c.payment_method,
                                   payment_reference: c.payment_reference,
                                   payment_notes: c.payment_notes,
-                                  proof_image: c.proof_image,
+                                  has_proof: c.has_proof,
                                 },
                               })
                             }
@@ -1037,7 +1075,7 @@ export default function AdminClientsPage() {
                               gap: 4,
                             }}
                           >
-                            {c.payment_status === 'paid' ? (c.proof_image ? 'Paid ✓ 📎' : 'Paid ✓') : 'Unpaid ✕'}
+                            {c.payment_status === 'paid' ? (c.has_proof ? 'Paid ✓ 📎' : 'Paid ✓') : 'Unpaid ✕'}
                           </button>
                         ) : (
                           <span style={{ fontSize: 11, color: 'var(--color-text-light)' }}>—</span>
@@ -1268,7 +1306,7 @@ export default function AdminClientsPage() {
         onClose={() => setActivePaymentModal(null)}
         onSaved={() => {
           invalidateCache('/api/admin/clients');
-          loadClients(true);
+          void refreshCache('/api/admin/clients');
         }}
       />
 
@@ -1295,7 +1333,13 @@ export default function AdminClientsPage() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10, marginBottom: 12 }}>
               <div>
                 <label style={fieldLabel}>Name</label>
-                <input value={onbEdit.name} onChange={(e) => setOnbEdit(f => ({ ...f, name: e.target.value }))} style={inputSm} />
+                <NameTitleInput
+                  title={onbEdit.title}
+                  name={onbEdit.name}
+                  onTitleChange={(title) => setOnbEdit((f) => ({ ...f, title }))}
+                  onNameChange={(name) => setOnbEdit((f) => ({ ...f, name }))}
+                  inputStyle={inputSm}
+                />
               </div>
               <div>
                 <label style={fieldLabel}>Phone / Username</label>
@@ -1310,14 +1354,19 @@ export default function AdminClientsPage() {
                 <input value={onbEdit.pincode} onChange={(e) => setOnbEdit(f => ({ ...f, pincode: e.target.value }))} style={inputSm} />
               </div>
               <div>
+                <label style={fieldLabel}>Portal Password (Default: last 6 digits)</label>
+                <input value={onbEdit.password} placeholder={onbEdit.phone_number.slice(-6) || '123456'} onChange={(e) => setOnbEdit(f => ({ ...f, password: e.target.value }))} style={inputSm} />
+              </div>
+              <div style={{ gridColumn: '1 / -1' }}>
                 <label style={fieldLabel}>
                   Google Maps Link {onbEdit.gmap_link ? '✓' : '(Missing)'}
                 </label>
                 <input value={onbEdit.gmap_link} onChange={(e) => setOnbEdit(f => ({ ...f, gmap_link: e.target.value }))} style={inputSm} />
-              </div>
-              <div>
-                <label style={fieldLabel}>Portal Password (Default: last 6 digits)</label>
-                <input value={onbEdit.password} placeholder={onbEdit.phone_number.slice(-6) || '123456'} onChange={(e) => setOnbEdit(f => ({ ...f, password: e.target.value }))} style={inputSm} />
+                <MapPickerToggle
+                  gmapLink={onbEdit.gmap_link}
+                  areaHint={[onbEdit.location, onbEdit.pincode].filter(Boolean).join(' ')}
+                  onSelectLink={(link) => setOnbEdit((f) => ({ ...f, gmap_link: link }))}
+                />
               </div>
             </div>
 
@@ -1338,6 +1387,7 @@ export default function AdminClientsPage() {
 
             <div style={{ marginBottom: 12 }}>
               <label style={fieldLabel}>Meals &amp; Box Quantities</label>
+              <p style={{ fontSize: 12, margin: '4px 0 10px' }}>Check the total price manually. Quantities do not change it automatically.</p>
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                 {(['Breakfast', 'Lunch', 'Dinner'] as const).map((m) => {
                   const checked = onbEdit.meal_types.includes(m);
@@ -1360,14 +1410,10 @@ export default function AdminClientsPage() {
                       />
                       <span>{m}</span>
                       {checked && (
-                        <input
-                          type="number"
-                          min={1}
-                          max={10}
+                        <QuantityStepper
+                          ariaLabel={`${m} boxes`}
                           value={onbEdit[qtyKey]}
-                          onChange={(e) => setOnbEdit(f => ({ ...f, [qtyKey]: Math.max(1, parseInt(e.target.value || '1', 10)) }))}
-                          title={`${m} boxes`}
-                          style={{ width: 46, padding: '2px 6px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 12 }}
+                          onChange={(v) => setOnbEdit((f) => ({ ...f, [qtyKey]: v }))}
                         />
                       )}
                     </div>
@@ -1382,7 +1428,7 @@ export default function AdminClientsPage() {
                 <input value={onbEdit.package_name} onChange={(e) => setOnbEdit(f => ({ ...f, package_name: e.target.value }))} style={inputSm} />
               </div>
               <div>
-                <label style={fieldLabel}>Amount (₹)</label>
+                <label style={fieldLabel}>Total for all boxes (₹)</label>
                 <input type="number" value={onbEdit.amount} onChange={(e) => setOnbEdit(f => ({ ...f, amount: e.target.value }))} style={inputSm} />
               </div>
               <div>
@@ -1403,10 +1449,14 @@ export default function AdminClientsPage() {
                 type="button"
                 variant="primary"
                 loading={reviewingOnb === selectedOnb.id}
-                onClick={() => handleOnboardingAction(selectedOnb.id, 'approve', {
-                  ...onbEdit,
-                  amount: onbEdit.amount ? Number(onbEdit.amount) : 0,
-                })}
+                onClick={() => {
+                  const { title, ...restOnb } = onbEdit;
+                  void handleOnboardingAction(selectedOnb.id, 'approve', {
+                    ...restOnb,
+                    name: formatNameWithTitle(title, onbEdit.name),
+                    amount: onbEdit.amount ? Number(onbEdit.amount) : 0,
+                  });
+                }}
               >
                 ✓ Save &amp; Activate Subscription
               </Button>

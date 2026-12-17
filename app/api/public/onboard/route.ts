@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
+import { requestedQuantities } from '@/lib/mealQuantities';
 import pool from '@/lib/db';
 import type { ApiResponse, DietPreference, DietSchedule, MealType } from '@/types';
 
@@ -84,6 +85,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json<ApiResponse>({ success: false, error: 'Select at least one meal.' }, { status: 400 });
     }
 
+    const quantities = requestedQuantities(body, cleanMeals);
+    if (!quantities) {
+      return NextResponse.json<ApiResponse>({ success: false, error: 'Choose 1 to 10 boxes per meal.' }, { status: 400 });
+    }
+
     // Look up matching delivery charge from location_fares if configured
     const fareRes = await pool.query(
       `SELECT charge FROM location_fares
@@ -98,9 +104,9 @@ export async function POST(req: NextRequest) {
       `INSERT INTO onboarding_requests (
          id, name, phone_number, location, pincode, address_line, gmap_link, delivery_note,
          diet_preference, diet_schedule, meal_types, package_id, package_name,
-         estimated_amount, delivery_charge, preferred_start_date, status
+         estimated_amount, delivery_charge, preferred_start_date, breakfast_qty, lunch_qty, dinner_qty, status
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'pending')
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, 'pending')
        RETURNING *`,
       [
         id,
@@ -119,6 +125,7 @@ export async function POST(req: NextRequest) {
         estimated_amount != null ? Number(estimated_amount) : null,
         Number(deliveryCharge) || 0,
         preferred_start_date || null,
+        quantities.breakfast_qty, quantities.lunch_qty, quantities.dinner_qty,
       ]
     );
 

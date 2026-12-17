@@ -57,6 +57,7 @@ export async function GET(req: NextRequest) {
     master.columns = [
       { header: 'Date', key: 'date', width: 13 },
       { header: 'Meal', key: 'meal_type', width: 12 },
+      { header: 'Boxes', key: 'meal_qty', width: 10 },
       { header: 'Client Name', key: 'client_name', width: 22 },
       { header: 'Phone', key: 'phone_number', width: 15 },
       { header: 'Area / Location', key: 'location', width: 24 },
@@ -71,12 +72,13 @@ export async function GET(req: NextRequest) {
       { header: 'Map Link', key: 'gmap', width: 28 },
     ];
     styleHeaderRow(master.getRow(1), 'FF2C5E2E');
-    master.autoFilter = 'A1:N1';
+    master.autoFilter = 'A1:O1';
 
     for (const d of sorted) {
       const row = master.addRow({
         date,
         meal_type: d.meal_type,
+        meal_qty: d.meal_qty,
         client_name: d.client_name,
         phone_number: d.phone_number || '',
         location: d.location || '',
@@ -122,7 +124,7 @@ export async function GET(req: NextRequest) {
     styleHeaderRow(kitchen.getRow(1), 'FFB45309');
 
     const activeForKitchen = sorted.filter((d) => d.status !== 'skipped');
-    const groupMap = new Map<string, { meal_type: string; diet: string; option: string; names: string[] }>();
+    const groupMap = new Map<string, { meal_type: string; diet: string; option: string; count: number; names: string[] }>();
     for (const d of activeForKitchen) {
       const key = `${d.meal_type}|${d.effective_diet}|${d.selected_meal_label}`;
       if (!groupMap.has(key)) {
@@ -130,10 +132,13 @@ export async function GET(req: NextRequest) {
           meal_type: d.meal_type,
           diet: d.effective_diet,
           option: d.selected_meal_label,
+          count: 0,
           names: [],
         });
       }
-      groupMap.get(key)!.names.push(d.client_name);
+      const group = groupMap.get(key)!;
+      group.count += d.meal_qty;
+      group.names.push(d.meal_qty > 1 ? `${d.client_name} ×${d.meal_qty}` : d.client_name);
     }
 
     for (const grp of groupMap.values()) {
@@ -141,7 +146,7 @@ export async function GET(req: NextRequest) {
         meal_type: grp.meal_type,
         diet: grp.diet,
         option: grp.option,
-        count: grp.names.length,
+        count: grp.count,
         clients: grp.names.join(', '),
       });
     }
@@ -159,7 +164,7 @@ export async function GET(req: NextRequest) {
       kitchen.addRow([
         d.meal_type,
         d.effective_diet,
-        d.client_name,
+        d.meal_qty > 1 ? `${d.client_name} ×${d.meal_qty}` : d.client_name,
         d.selected_meal_label,
         d.delivery_note_client || 'Alternative meal selected',
       ]);
@@ -172,6 +177,7 @@ export async function GET(req: NextRequest) {
     deliverySheet.columns = [
       { header: 'Delivery Person', key: 'rider', width: 20 },
       { header: 'Meal', key: 'meal_type', width: 12 },
+      { header: 'Boxes', key: 'meal_qty', width: 10 },
       { header: 'Area / Location', key: 'location', width: 24 },
       { header: 'Pincode', key: 'pincode', width: 10 },
       { header: 'Client Name', key: 'client_name', width: 22 },
@@ -184,7 +190,7 @@ export async function GET(req: NextRequest) {
       { header: 'Map Link', key: 'gmap', width: 28 },
     ];
     styleHeaderRow(deliverySheet.getRow(1), 'FF0369A1');
-    deliverySheet.autoFilter = 'A1:L1';
+    deliverySheet.autoFilter = 'A1:M1';
 
     const byRider = [...activeForKitchen].sort((a: EnrichedTodayDelivery, b: EnrichedTodayDelivery) => {
       const rDiff = (a.delivery_person_name || 'ZZZ Unassigned').localeCompare(
@@ -200,6 +206,7 @@ export async function GET(req: NextRequest) {
       const row = deliverySheet.addRow({
         rider: d.delivery_person_name || 'Unassigned',
         meal_type: d.meal_type,
+        meal_qty: d.meal_qty,
         location: d.location || '',
         pincode: d.pincode || '',
         client_name: d.client_name,

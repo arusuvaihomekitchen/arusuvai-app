@@ -3,9 +3,23 @@
 import React, { Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import DietSchedulePicker, { defaultMixSchedule } from '@/components/ui/DietSchedulePicker';
+import NameTitleInput from '@/components/ui/NameTitleInput';
+import QuantityStepper from '@/components/ui/QuantityStepper';
+import { defaultQuantities, quantityKeys, describeMeals, type MealQuantities } from '@/lib/mealQuantities';
+import { formatNameWithTitle, type NameTitle } from '@/lib/nameTitle';
 import Button from '@/components/ui/Button';
 import type { DietPreference, DietSchedule, MealType } from '@/types';
+
+const LocationMapPicker = dynamic(() => import('@/components/public/LocationMapPicker'), {
+  ssr: false,
+  loading: () => (
+    <div style={{ marginTop: 12, padding: 20, borderRadius: 14, background: '#F9FBF9', border: '1px solid #D5E5D5', fontSize: 12.5, color: '#5C6E5C', textAlign: 'center' }}>
+      Loading interactive map…
+    </div>
+  ),
+});
 
 interface FareItem {
   location: string;
@@ -23,6 +37,10 @@ interface PackageItem {
   whatsapp_number?: string;
 }
 
+function mealsForPackage(pkg?: PackageItem) {
+  return (['Breakfast', 'Lunch', 'Dinner'] as MealType[]).filter(meal => pkg?.meal_type?.includes(meal));
+}
+
 function OnboardFormInner() {
   const searchParams = useSearchParams();
   const initialPkgId = searchParams.get('package') || '';
@@ -32,7 +50,7 @@ function OnboardFormInner() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [submitted, setSubmitted] = useState<{
+  const [submitted, setSubmitted] = useState<MealQuantities & {
     id: string;
     name: string;
     phone_number: string;
@@ -44,6 +62,7 @@ function OnboardFormInner() {
     delivery_charge: number;
   } | null>(null);
 
+  const [title, setTitle] = useState<NameTitle>('');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [pincode, setPincode] = useState('');
@@ -54,6 +73,7 @@ function OnboardFormInner() {
   const [dietPref, setDietPref] = useState<DietPreference>('Veg');
   const [dietSchedule, setDietSchedule] = useState<DietSchedule>(defaultMixSchedule());
   const [meals, setMeals] = useState<MealType[]>(['Lunch']);
+  const [quantities, setQuantities] = useState(defaultQuantities);
   const [selectedPkgId, setSelectedPkgId] = useState(initialPkgId);
   const [startDate, setStartDate] = useState(() => {
     const d = new Date();
@@ -67,11 +87,14 @@ function OnboardFormInner() {
       .then((json) => {
         if (json.success && json.data) {
           setLocations(json.data.locations ?? []);
-          setPackages(json.data.packages ?? []);
+          const options: PackageItem[] = json.data.packages ?? [];
+          setPackages(options);
+          const included = mealsForPackage(options.find(pkg => pkg.id === initialPkgId));
+          if (included.length) setMeals(included);
         }
       })
       .finally(() => setLoading(false));
-  }, []);
+  }, [initialPkgId]);
 
   const matchedFare = locations.find(
     (l) =>
@@ -90,17 +113,19 @@ function OnboardFormInner() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
-    if (!name.trim() || !phone.trim() || !location.trim() || !pincode.trim() || !gmapLink.trim()) {
-      setError('Please enter your name, phone number, delivery area, pincode, and Google Maps link.');
+    const trimmedName = name.trim();
+    if (!title || !trimmedName || !phone.trim() || !location.trim() || !pincode.trim() || !gmapLink.trim()) {
+      setError('Please choose Mr. or Ms. and enter your name, phone number, delivery area, pincode, and Google Maps link.');
       return;
     }
+    const fullName = formatNameWithTitle(title, trimmedName);
     setSubmitting(true);
     try {
       const res = await fetch('/api/public/onboard', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name,
+          name: fullName,
           phone_number: phone,
           location,
           pincode,
@@ -110,6 +135,7 @@ function OnboardFormInner() {
           diet_preference: dietPref,
           diet_schedule: dietPref === 'Mix & Match' ? dietSchedule : {},
           meal_types: meals,
+          ...quantities,
           package_id: selectedPkg?.id || null,
           package_name: selectedPkg?.name || null,
           estimated_amount: selectedPkg?.price ?? null,
@@ -120,7 +146,7 @@ function OnboardFormInner() {
       if (json.success) {
         setSubmitted(json.data);
       } else {
-        setError(json.error || 'Could not submit onboarding details.');
+        setError(json.error || 'Could not submit your request.');
       }
     } finally {
       setSubmitting(false);
@@ -129,14 +155,14 @@ function OnboardFormInner() {
 
   if (submitted) {
     const waText = encodeURIComponent(
-      `Hi Arusuvai! I submitted my onboarding form (${submitted.id}).\nName: ${submitted.name}\nPhone: ${submitted.phone_number}\nLocation: ${submitted.location} (${submitted.pincode})\nMeals: ${submitted.meal_types.join(', ')}\nFood Preference: ${submitted.diet_preference}`
+      `Hi Arusuvai! I submitted my subscription request (${submitted.id}).\nName: ${submitted.name}\nPhone: ${submitted.phone_number}\nLocation: ${submitted.location} (${submitted.pincode})\nMeals: ${describeMeals(submitted)}\nFood Preference: ${submitted.diet_preference}`
     );
     return (
       <div style={{ maxWidth: 620, margin: '48px auto', padding: '0 20px' }}>
         <div style={{ background: 'white', border: '1.5px solid #BBF7D0', borderRadius: 20, padding: 28, textAlign: 'center' }}>
           <div style={{ fontSize: 42, marginBottom: 10 }}>✅</div>
           <h1 style={{ fontSize: 24, fontWeight: 800, color: '#1A2E1A', margin: '0 0 8px' }}>
-            Onboarding Request Submitted!
+            Subscription Request Submitted!
           </h1>
           <p style={{ fontSize: 14, color: '#4B5563', margin: '0 0 18px' }}>
             Reference ID: <strong>{submitted.id}</strong>. Our team will verify your delivery location and confirm your subscription via WhatsApp shortly.
@@ -144,7 +170,7 @@ function OnboardFormInner() {
           <div style={{ background: '#F9FAFB', borderRadius: 12, padding: 14, textAlign: 'left', fontSize: 13, marginBottom: 20 }}>
             <div><strong>Name:</strong> {submitted.name}</div>
             <div><strong>Location:</strong> {submitted.location} ({submitted.pincode})</div>
-            <div><strong>Meals:</strong> {submitted.meal_types.join(', ')}</div>
+            <div><strong>Meals:</strong> {describeMeals(submitted)}</div>
             <div><strong>Food Preference:</strong> {submitted.diet_preference}</div>
           </div>
           <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
@@ -192,10 +218,10 @@ function OnboardFormInner() {
             ← Back to Subscription Plans
           </Link>
           <h1 style={{ fontSize: 30, fontWeight: 800, color: '#1A2E1A', margin: '10px 0 6px', fontFamily: 'Georgia, serif' }}>
-            Start Your Homely Meal Plan
+            Start Your Meal Plan
           </h1>
-          <p style={{ fontSize: 14, color: '#5C6E5C', margin: 0 }}>
-            Share your delivery address, Google Maps pin, and Veg / Non-Veg schedule (Mon–Sat). Our kitchen team will confirm your start date on WhatsApp.
+          <p style={{ fontSize: 14, color: '#5C6E5C', margin: 0, lineHeight: 1.6 }}>
+            Enter your contact details, pin your delivery doorstep on the map, and pick your Veg / Non-Veg schedule (Mon–Sat). Our kitchen team will confirm on WhatsApp.
           </p>
         </div>
 
@@ -203,13 +229,13 @@ function OnboardFormInner() {
           onSubmit={handleSubmit}
           style={{
             background: 'white',
-            border: '1.5px solid #E5E7EB',
-            borderRadius: 20,
-            padding: 24,
+            border: '1px solid #E5E7EB',
+            borderRadius: 22,
+            padding: 28,
             display: 'flex',
             flexDirection: 'column',
-            gap: 20,
-            boxShadow: '0 4px 20px rgba(0,0,0,0.03)',
+            gap: 24,
+            boxShadow: '0 8px 30px rgba(0,0,0,0.04)',
           }}
         >
           {error && (
@@ -224,11 +250,21 @@ function OnboardFormInner() {
             <div style={grid2}>
               <div>
                 <label style={lbl}>Full Name *</label>
-                <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Karthik Sundar" style={inp} />
+                <NameTitleInput
+                  title={title}
+                  name={name}
+                  onTitleChange={setTitle}
+                  onNameChange={setName}
+                  placeholder="Enter your full name"
+                  requiredTitle
+                  requiredName
+                  selectWidth={92}
+                  inputStyle={inp}
+                />
               </div>
               <div>
                 <label style={lbl}>Phone / WhatsApp Number *</label>
-                <input required value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="e.g. 9876543210" style={inp} />
+                <input required value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="e.g. 90000 00000" style={inp} />
               </div>
             </div>
           </div>
@@ -263,11 +299,11 @@ function OnboardFormInner() {
             <div style={grid2}>
               <div>
                 <label style={lbl}>Area / Locality *</label>
-                <input required value={location} onChange={(e) => setLocation(e.target.value)} placeholder="e.g. Saligramam / Vadapalani" style={inp} />
+                <input required value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Enter your delivery area" style={inp} />
               </div>
               <div>
                 <label style={lbl}>Pincode *</label>
-                <input required value={pincode} onChange={(e) => setPincode(e.target.value)} placeholder="e.g. 600093" style={inp} />
+                <input required value={pincode} onChange={(e) => setPincode(e.target.value)} placeholder="Enter 6-digit pincode" style={inp} />
               </div>
             </div>
 
@@ -277,14 +313,22 @@ function OnboardFormInner() {
               </div>
             )}
 
-            <div style={{ ...grid2, marginTop: 10 }}>
-              <div>
-                <label style={lbl}>Full Street / Flat Address</label>
-                <input value={addressLine} onChange={(e) => setAddressLine(e.target.value)} placeholder="Door no, street, landmark" style={inp} />
-              </div>
-              <div>
-                <label style={lbl}>Google Maps Location Link *</label>
-                <input required value={gmapLink} onChange={(e) => setGmapLink(e.target.value)} placeholder="Paste your Google Maps link (e.g. https://maps.app.goo.gl/...)" style={inp} />
+            <div style={{ marginTop: 12 }}>
+              <label style={lbl}>Full Street / Flat Address</label>
+              <input value={addressLine} onChange={(e) => setAddressLine(e.target.value)} placeholder="Door no, apartment, street, landmark" style={inp} />
+            </div>
+
+            <LocationMapPicker
+              gmapLink={gmapLink}
+              areaHint={[location, pincode].filter(Boolean).join(' ')}
+              onSelectLink={(link) => setGmapLink(link)}
+            />
+
+            <div style={{ marginTop: 12 }}>
+              <label style={lbl}>Google Maps Location Link *</label>
+              <input required value={gmapLink} onChange={(e) => setGmapLink(e.target.value)} placeholder="Drop a pin on the map above or paste a Google Maps link" style={inp} />
+              <div style={{ fontSize: 11.5, color: '#6B7280', marginTop: 4 }}>
+                Auto-filled when you tap or drag the pin on the map above.
               </div>
             </div>
           </div>
@@ -310,6 +354,7 @@ function OnboardFormInner() {
                   <button
                     key={m}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => toggleMeal(m)}
                     style={{
                       padding: '8px 14px',
@@ -322,17 +367,41 @@ function OnboardFormInner() {
                       cursor: 'pointer',
                     }}
                   >
-                    {m === 'Breakfast' ? '🍳' : m === 'Lunch' ? '🍱' : '🌙'} {m}
+                    {m === 'Breakfast' ? '☕' : m === 'Lunch' ? '🍱' : '🌙'} {m}
                   </button>
                 );
               })}
+            </div>
+
+            <div style={{ background: '#F6FAF5', borderRadius: 12, padding: 14, marginBottom: 14 }}>
+              <strong style={{ fontSize: 13 }}>Boxes per delivery day</strong>
+              {meals.map(meal => {
+                const key = quantityKeys[meal];
+                return (
+                  <div key={meal} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 10, fontSize: 14 }}>
+                    {meal}
+                    <QuantityStepper
+                      ariaLabel={meal + ' boxes'}
+                      value={quantities[key]}
+                      onChange={value => setQuantities(prev => ({ ...prev, [key]: value }))}
+                    />
+                  </div>
+                );
+              })}
+              <p style={{ margin: '10px 0 0', fontSize: 12, color: '#50614E' }}>
+                Our team will confirm the total price for your quantities on WhatsApp.
+              </p>
             </div>
 
             <div style={grid2}>
               {packages.length > 0 && (
                 <div>
                   <label style={lbl}>Package (Optional)</label>
-                  <select value={selectedPkgId} onChange={(e) => setSelectedPkgId(e.target.value)} style={inp}>
+                  <select value={selectedPkgId} onChange={(e) => {
+                    setSelectedPkgId(e.target.value);
+                    const included = mealsForPackage(packages.find(pkg => pkg.id === e.target.value));
+                    if (included.length) setMeals(included);
+                  }} style={inp}>
                     <option value="">Custom / Confirm on WhatsApp</option>
                     {packages.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -360,7 +429,7 @@ function OnboardFormInner() {
           </div>
 
           <Button type="submit" loading={submitting}>
-            Submit Onboarding Details →
+            Submit Request →
           </Button>
         </form>
       </div>
@@ -370,38 +439,36 @@ function OnboardFormInner() {
 
 export default function OnboardPage() {
   return (
-    <Suspense fallback={<div style={{ padding: 40, textAlign: 'center' }}>Loading onboarding form…</div>}>
+    <Suspense fallback={<div style={{ padding: 40, textAlign: 'center' }}>Loading form…</div>}>
       <OnboardFormInner />
     </Suspense>
   );
 }
 
 const secTitle: React.CSSProperties = {
-  fontSize: 15,
+  fontSize: 15.5,
   fontWeight: 800,
   color: '#1E4020',
-  margin: '0 0 10px',
+  margin: '0 0 12px',
 };
 const grid2: React.CSSProperties = {
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-  gap: 12,
+  gap: 14,
 };
 const lbl: React.CSSProperties = {
   display: 'block',
-  fontSize: 11,
+  fontSize: 13,
   fontWeight: 700,
-  color: '#4B5563',
-  textTransform: 'uppercase',
-  letterSpacing: '0.05em',
-  marginBottom: 4,
+  color: '#1F2937',
+  marginBottom: 6,
 };
 const inp: React.CSSProperties = {
   width: '100%',
-  padding: '10px 12px',
-  borderRadius: 10,
-  border: '1.5px solid #E5E7EB',
-  fontSize: 13.5,
-  background: '#FAFAFA',
+  padding: '11px 14px',
+  borderRadius: 12,
+  border: '1.5px solid #D1D5DB',
+  fontSize: 14,
+  background: '#FFFFFF',
   boxSizing: 'border-box',
 };

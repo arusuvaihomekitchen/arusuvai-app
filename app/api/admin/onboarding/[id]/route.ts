@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import bcrypt from 'bcryptjs';
+import { requestedQuantities } from '@/lib/mealQuantities';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
 import { addServiceDays, todayIST } from '@/lib/dateUtils';
@@ -64,6 +65,15 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         );
         await db.query('COMMIT');
         return NextResponse.json<ApiResponse>({ success: true, data: { status: 'rejected' } });
+      }
+
+      const meals: string[] = Array.isArray(body.meal_types)
+        ? body.meal_types
+        : (Array.isArray(reqRow.meal_types) ? reqRow.meal_types : ['Lunch']);
+      const quantities = requestedQuantities({ ...reqRow, ...body }, meals);
+      if (!quantities || !meals.length || meals.some(m => !['Breakfast', 'Lunch', 'Dinner'].includes(m))) {
+        await db.query('ROLLBACK');
+        return NextResponse.json<ApiResponse>({ success: false, error: 'Choose a meal and 1 to 10 boxes per meal.' }, { status: 400 });
       }
 
       // Approve: create client user (or reuse if phone already exists) + subscription + payment
@@ -134,13 +144,6 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         end_date ||
         addServiceDays(new Date(`${startStr}T12:00:00`), 25).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
       const subAmount = amount != null ? Number(amount) : Number(reqRow.estimated_amount || 0);
-      const meals: string[] = Array.isArray(body.meal_types)
-        ? body.meal_types
-        : (Array.isArray(reqRow.meal_types) ? reqRow.meal_types : ['Lunch']);
-      const bQty = Math.max(1, parseInt(String(body.breakfast_qty ?? 1), 10) || 1);
-      const lQty = Math.max(1, parseInt(String(body.lunch_qty ?? 1), 10) || 1);
-      const dQty = Math.max(1, parseInt(String(body.dinner_qty ?? 1), 10) || 1);
-
       const subId = `sub_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
       await db.query(
         `INSERT INTO subscriptions (
@@ -159,9 +162,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
           meals.includes('Breakfast'),
           meals.includes('Lunch'),
           meals.includes('Dinner'),
-          bQty,
-          lQty,
-          dQty,
+          quantities.breakfast_qty,
+          quantities.lunch_qty,
+          quantities.dinner_qty,
           session.id,
         ]
       );

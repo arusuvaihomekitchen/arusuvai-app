@@ -10,6 +10,7 @@ interface CustomConfirmModalProps {
   onConfirm: () => void;
   title: string;
   message: string;
+  children?: React.ReactNode;
   confirmText?: string;
   cancelText?: string;
   loading?: boolean;
@@ -22,13 +23,14 @@ export default function CustomConfirmModal({
   onConfirm,
   title,
   message,
+  children,
   confirmText = 'Confirm',
   cancelText = 'Cancel',
   loading = false,
   variant = 'primary',
 }: CustomConfirmModalProps) {
   return (
-    <Modal open={open} onClose={onClose} maxWidth={380}>
+    <Modal open={open} onClose={() => { if (!loading) onClose(); }} maxWidth={380}>
       <div style={{ textAlign: 'center', marginBottom: 20 }}>
         <div style={{ fontSize: 32, marginBottom: 12 }}>
           {variant === 'danger' ? '⚠️' : '❓'}
@@ -39,6 +41,7 @@ export default function CustomConfirmModal({
         <p style={{ fontSize: 13, color: 'var(--color-text-muted)', lineHeight: 1.5 }}>
           {message}
         </p>
+        {children}
       </div>
       <div style={{ display: 'flex', gap: 8 }}>
         <Button variant="ghost" fullWidth onClick={onClose} disabled={loading}>

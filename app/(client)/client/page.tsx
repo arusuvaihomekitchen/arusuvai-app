@@ -364,6 +364,7 @@ function MealCard({
               textDecoration: skipped ? 'line-through' : 'none',
             }}>
               {label}
+              {!skipped && delivery?.meal_qty ? ` ×${delivery.meal_qty}` : ''}
             </div>
             <div style={{ fontSize: 11, color: 'var(--color-text-light)', marginTop: 2 }}>
               {skipped

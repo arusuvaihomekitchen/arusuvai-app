@@ -1,6 +1,5 @@
-import { randomUUID } from 'crypto';
+import { quantityColumns, quantityJoin } from '@/lib/deliveryQuantity';
 import pool from '@/lib/db';
-import { addServiceDays } from '@/lib/dateUtils';
 import { getWeekdayNameIST, resolveEffectiveDiet } from '@/lib/mealCutoff';
 import type { BoxReturnStatus, DietSchedule, MealChoice } from '@/types';
 
@@ -31,6 +30,7 @@ export interface EnrichedTodayDelivery {
   meal_choice: MealChoice;
   meal_choice_overridden_by_admin: boolean;
   meal_qty: number;
+  plan_qty: number;
   box_return_status: BoxReturnStatus;
   box_return_updated_at: string | null;
   has_alternative: boolean;
@@ -41,157 +41,75 @@ export interface EnrichedTodayDelivery {
   selected_meal_items: string[];
 }
 
-export async function syncAndFetchTodayDeliveries(date: string): Promise<EnrichedTodayDelivery[]> {
-  const dayOfWeek = new Date(`${date}T12:00:00+05:30`).getDay();
-  if (dayOfWeek === 0) {
-    return [];
-  }
+// A single statement reconciles missing and obsolete rows against the same snapshot.
+// Existing deliveries retain their assignment, choice, status and return history.
+async function syncDeliveries(date: string) {
+  await pool.query(
+    `WITH latest AS (
+       SELECT DISTINCT ON (s.client_id, m.meal_type)
+              s.client_id, m.meal_type, s.start_date, s.end_date
+       FROM subscriptions s
+       JOIN users u ON u.id = s.client_id AND u.role = 'client' AND u.is_active
+       CROSS JOIN LATERAL (VALUES
+         ('Breakfast', s.subscribe_breakfast),
+         ('Lunch', s.subscribe_lunch),
+         ('Dinner', s.subscribe_dinner)
+       ) m(meal_type, subscribed)
+       WHERE s.status = 'active' AND s.start_date <= $1::date AND m.subscribed
+       ORDER BY s.client_id, m.meal_type, s.created_at DESC, s.id DESC
+     ), eligible AS (
+       SELECT l.client_id, l.meal_type
+       FROM latest l
+       WHERE l.end_date >= $1::date OR (
+         SELECT COUNT(*) FROM skip_requests sr
+         WHERE sr.client_id = l.client_id AND sr.meal_type = l.meal_type
+           AND sr.status = 'approved' AND sr.date >= l.start_date
+       ) >= (
+         -- Service days in (end_date, date] = elapsed days minus Sundays.
+         ($1::date - l.end_date)
+         - (($1::date - l.end_date + EXTRACT(DOW FROM l.end_date)::int) / 7)
+       )
+     ), obsolete AS (
+       DELETE FROM daily_deliveries dd
+       WHERE dd.date = $1 AND dd.status IN ('pending', 'assigned', 'skipped')
+         AND NOT EXISTS (
+           SELECT 1 FROM eligible e
+           WHERE e.client_id = dd.client_id AND e.meal_type = dd.meal_type
+         )
+     )
+     INSERT INTO daily_deliveries
+       (id, client_id, date, meal_type, status, skip_request_id, meal_choice, meal_choice_overridden_by_admin)
+     SELECT 'del_' || left(replace(gen_random_uuid()::text, '-', ''), 12),
+            e.client_id, $1, e.meal_type,
+            CASE WHEN sr.id IS NULL THEN 'pending' ELSE 'skipped' END,
+            sr.id, COALESCE(cms.meal_choice, 'default'), COALESCE(cms.is_admin_override, false)
+     FROM eligible e
+     LEFT JOIN skip_requests sr ON sr.client_id = e.client_id AND sr.meal_type = e.meal_type
+       AND sr.date = $1 AND sr.status = 'approved'
+     LEFT JOIN client_meal_selections cms ON cms.client_id = e.client_id
+       AND cms.meal_type = e.meal_type AND cms.date = $1
+     WHERE NOT EXISTS (
+       SELECT 1 FROM daily_deliveries dd
+       WHERE dd.date = $1 AND dd.client_id = e.client_id AND dd.meal_type = e.meal_type
+     )
+     ON CONFLICT (client_id, date, meal_type) DO NOTHING`,
+    [date]
+  );
+}
 
-  const db = await pool.connect();
-  try {
-    await db.query('BEGIN');
-
-    const clients = await db.query(
-      `SELECT
-         u.id, u.name,
-         sl.start_date as lunch_start, sl.end_date as lunch_end, (sl.id IS NOT NULL) as subscribe_lunch,
-         sd.start_date as dinner_start, sd.end_date as dinner_end, (sd.id IS NOT NULL) as subscribe_dinner,
-         sb.start_date as bfast_start, sb.end_date as bfast_end, (sb.id IS NOT NULL) as subscribe_breakfast
-       FROM users u
-       LEFT JOIN LATERAL (
-         SELECT * FROM subscriptions
-         WHERE client_id = u.id AND start_date <= $1 AND status = 'active' AND subscribe_lunch = true
-         ORDER BY created_at DESC LIMIT 1
-       ) sl ON true
-       LEFT JOIN LATERAL (
-         SELECT * FROM subscriptions
-         WHERE client_id = u.id AND start_date <= $1 AND status = 'active' AND subscribe_dinner = true
-         ORDER BY created_at DESC LIMIT 1
-       ) sd ON true
-       LEFT JOIN LATERAL (
-         SELECT * FROM subscriptions
-         WHERE client_id = u.id AND start_date <= $1 AND status = 'active' AND subscribe_breakfast = true
-         ORDER BY created_at DESC LIMIT 1
-       ) sb ON true
-       WHERE u.role = 'client'
-         AND u.is_active = true
-         AND (sl.id IS NOT NULL OR sd.id IS NOT NULL OR sb.id IS NOT NULL)`,
-      [date]
-    );
-
-    const skipCounts = await db.query(
-      `SELECT sr.client_id, sr.meal_type, COUNT(*) as skips
-       FROM skip_requests sr
-       JOIN LATERAL (
-         SELECT start_date FROM subscriptions
-         WHERE client_id = sr.client_id AND start_date <= $1 AND status = 'active'
-           AND (
-             (sr.meal_type = 'Lunch' AND subscribe_lunch = true) OR
-             (sr.meal_type = 'Dinner' AND subscribe_dinner = true) OR
-             (sr.meal_type = 'Breakfast' AND subscribe_breakfast = true)
-           )
-         ORDER BY created_at DESC LIMIT 1
-       ) s ON true
-       WHERE sr.status = 'approved' AND sr.date >= s.start_date
-       GROUP BY sr.client_id, sr.meal_type`,
-      [date]
-    );
-
-    const skipsMap = new Map<string, number>();
-    for (const row of skipCounts.rows) {
-      skipsMap.set(`${row.client_id}-${row.meal_type}`, parseInt(row.skips, 10));
-    }
-
-    const skipsRes = await db.query(
-      `SELECT id, client_id, meal_type FROM skip_requests WHERE date = $1 AND status = 'approved'`,
-      [date]
-    );
-    const approvedSkips = new Map<string, string>();
-    for (const row of skipsRes.rows) {
-      approvedSkips.set(`${row.client_id}-${row.meal_type}`, row.id);
-    }
-
-    const mealSelRes = await db.query(
-      `SELECT client_id, meal_type, meal_choice, is_admin_override
-       FROM client_meal_selections WHERE date = $1`,
-      [date]
-    );
-    const mealSelMap = new Map<string, { meal_choice: string; is_admin_override: boolean }>();
-    for (const row of mealSelRes.rows) {
-      mealSelMap.set(`${row.client_id}-${row.meal_type}`, row);
-    }
-
-    const activePairs: { client_id: string; meal_type: string; skipId: string | null }[] = [];
-    for (const c of clients.rows) {
-      const checkMeal = (meal: string, subscribed: boolean, endStr: string | null) => {
-        if (subscribed && endStr) {
-          const baseEnd = new Date(endStr);
-          const skips = skipsMap.get(`${c.id}-${meal}`) || 0;
-          const adjustedEnd = addServiceDays(baseEnd, skips);
-          if (new Date(date) <= adjustedEnd) {
-            const skipId = approvedSkips.get(`${c.id}-${meal}`) || null;
-            activePairs.push({ client_id: c.id, meal_type: meal, skipId });
-          }
-        }
-      };
-
-      checkMeal('Breakfast', c.subscribe_breakfast === true, c.bfast_end);
-      checkMeal('Lunch', c.subscribe_lunch === true, c.lunch_end);
-      checkMeal('Dinner', c.subscribe_dinner === true, c.dinner_end);
-    }
-
-    if (activePairs.length > 0) {
-      const insertValues: unknown[] = [];
-      let placeholderIdx = 1;
-      const insertParts: string[] = [];
-
-      for (const pair of activePairs) {
-        const status = pair.skipId ? 'skipped' : 'pending';
-        const deliveryId = `del_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-        const sel = mealSelMap.get(`${pair.client_id}-${pair.meal_type}`);
-        const mealChoice = sel?.meal_choice || 'default';
-        const isOverride = Boolean(sel?.is_admin_override);
-
-        insertParts.push(
-          `($${placeholderIdx++}, $${placeholderIdx++}, $${placeholderIdx++}, $${placeholderIdx++}, $${placeholderIdx++}, $${placeholderIdx++}, $${placeholderIdx++}, $${placeholderIdx++})`
-        );
-        insertValues.push(deliveryId, pair.client_id, date, pair.meal_type, status, pair.skipId, mealChoice, isOverride);
-      }
-
-      await db.query(
-        `INSERT INTO daily_deliveries (id, client_id, date, meal_type, status, skip_request_id, meal_choice, meal_choice_overridden_by_admin)
-         VALUES ${insertParts.join(', ')}
-         ON CONFLICT (client_id, date, meal_type) DO NOTHING`,
-        insertValues
-      );
-    }
-
-    const activeKeys = new Set(activePairs.map((pair) => `${pair.client_id}-${pair.meal_type}`));
-    const existing = await db.query(
-      `SELECT id, client_id, meal_type FROM daily_deliveries
-       WHERE date = $1 AND status IN ('pending', 'assigned', 'skipped')`,
-      [date]
-    );
-    const idsToDelete = existing.rows
-      .filter((row) => !activeKeys.has(`${row.client_id}-${row.meal_type}`))
-      .map((row) => row.id);
-
-    if (idsToDelete.length > 0) {
-      await db.query(`DELETE FROM daily_deliveries WHERE id = ANY($1)`, [idsToDelete]);
-    }
-
-    await db.query('COMMIT');
-  } catch (e) {
-    await db.query('ROLLBACK');
-    throw e;
-  } finally {
-    db.release();
-  }
-
+export async function syncAndFetchTodayDeliveries(date: string, skipSync = false): Promise<EnrichedTodayDelivery[]> {
   const weekday = getWeekdayNameIST(date);
-  const [deliveriesRes, menuRes, activeSubsRes] = await Promise.all([
-    pool.query(
+  if (weekday === 'Sunday') return [];
+
+  // Both Today's List and its GET export must respect local read-only mode.
+  const sync = skipSync || process.env.READ_ONLY_MODE === 'true'
+    ? Promise.resolve()
+    : syncDeliveries(date);
+
+  const [deliveriesRes, menuRes] = await Promise.all([
+    sync.then(() => pool.query(
       `SELECT dd.*,
+              ${quantityColumns},
               u.name as client_name,
               u.phone_number,
               u.location,
@@ -207,6 +125,7 @@ export async function syncAndFetchTodayDeliveries(date: string): Promise<Enriche
               cms.is_admin_override as sel_admin_override
        FROM daily_deliveries dd
        JOIN users u ON u.id = dd.client_id
+       ${quantityJoin('$1')}
        LEFT JOIN users dp ON dp.id = dd.delivery_person_id
        LEFT JOIN skip_requests sr ON sr.client_id = dd.client_id
          AND sr.date = dd.date AND sr.meal_type = dd.meal_type AND sr.status = 'pending'
@@ -215,30 +134,14 @@ export async function syncAndFetchTodayDeliveries(date: string): Promise<Enriche
        WHERE dd.date = $1
        ORDER BY u.pincode ASC NULLS LAST, u.location ASC, u.name ASC, dd.meal_type ASC`,
       [date]
-    ),
+    )),
     pool.query(
       `SELECT menu_type, meal_type, items, alt_title, alt_items
        FROM weekly_menu
        WHERE day_of_week = $1`,
       [weekday]
     ),
-    pool.query(
-      `SELECT client_id, subscribe_breakfast, subscribe_lunch, subscribe_dinner,
-              COALESCE(breakfast_qty, 1) AS breakfast_qty,
-              COALESCE(lunch_qty, 1) AS lunch_qty,
-              COALESCE(dinner_qty, 1) AS dinner_qty
-       FROM subscriptions
-       WHERE status = 'active' AND start_date <= $1 AND end_date >= $1`,
-      [date]
-    ),
   ]);
-
-  const qtyMap = new Map<string, number>();
-  for (const s of activeSubsRes.rows) {
-    if (s.subscribe_breakfast) qtyMap.set(`${s.client_id}-Breakfast`, (qtyMap.get(`${s.client_id}-Breakfast`) || 0) + Number(s.breakfast_qty || 1));
-    if (s.subscribe_lunch) qtyMap.set(`${s.client_id}-Lunch`, (qtyMap.get(`${s.client_id}-Lunch`) || 0) + Number(s.lunch_qty || 1));
-    if (s.subscribe_dinner) qtyMap.set(`${s.client_id}-Dinner`, (qtyMap.get(`${s.client_id}-Dinner`) || 0) + Number(s.dinner_qty || 1));
-  }
 
   const menuMap = new Map<string, { items: string[]; alt_title: string; alt_items: string[] }>();
   for (const m of menuRes.rows) {
@@ -267,7 +170,6 @@ export async function syncAndFetchTodayDeliveries(date: string): Promise<Enriche
       effective_diet: effectiveDiet,
       meal_choice: mealChoice,
       meal_choice_overridden_by_admin: Boolean(row.meal_choice_overridden_by_admin || row.sel_admin_override),
-      meal_qty: Math.max(1, qtyMap.get(`${row.client_id}-${row.meal_type}`) || 1),
       box_return_status: (row.box_return_status || 'pending') as BoxReturnStatus,
       has_alternative: hasAlternative,
       alt_title: altTitle,

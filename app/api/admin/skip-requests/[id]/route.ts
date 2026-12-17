@@ -42,7 +42,7 @@ export async function PATCH(
       if (status === 'approved') {
         await db.query(
           `UPDATE daily_deliveries
-           SET status = 'skipped', skip_request_id = $1
+           SET status = 'skipped', meal_qty_override = NULL, skip_request_id = $1
            WHERE client_id = $2 AND date = $3 AND meal_type = $4`,
           [id, skip.client_id, skip.date, skip.meal_type]
         );

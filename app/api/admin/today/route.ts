@@ -7,7 +7,7 @@ export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const date = searchParams.get('date') ?? todayIST();
-    const deliveries = await syncAndFetchTodayDeliveries(date);
+    const deliveries = await syncAndFetchTodayDeliveries(date, searchParams.get('skipSync') === '1');
     return NextResponse.json<ApiResponse>({ success: true, data: deliveries });
   } catch (err) {
     console.error('[admin/today GET]', err);

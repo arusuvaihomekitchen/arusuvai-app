@@ -201,7 +201,7 @@ export default async function SubscriptionPage() {
                 padding: '12px 24px', background: '#2C5E2E', color: '#fff',
                 borderRadius: 10, fontSize: 13.5, fontWeight: 800, textDecoration: 'none',
               }}>
-                Start Meal Onboarding →
+                Subscribe Now →
               </Link>
             </div>
           </div>
@@ -232,7 +232,7 @@ export default async function SubscriptionPage() {
                   padding: '12px 24px', background: '#2C5E2E', color: '#fff',
                   borderRadius: 10, fontSize: 13.5, fontWeight: 800, textDecoration: 'none',
                 }}>
-                  Start Onboarding Form →
+                  Subscribe Now →
                 </Link>
               </div>
             )}

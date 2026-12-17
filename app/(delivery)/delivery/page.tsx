@@ -8,13 +8,34 @@ import Button from '@/components/ui/Button';
 import { buildDeliveredNotificationMessage, buildWhatsAppUrl } from '@/lib/whatsappUtils';
 import type { BoxReturnStatus, DailyDelivery } from '@/types';
 
+type PastBoxRow = {
+  id: string;
+  client_id: string;
+  client_name: string;
+  phone_number: string | null;
+  location: string | null;
+  gmap_link: string | null;
+  date: string;
+  meal_type: string;
+  box_return_status: BoxReturnStatus;
+};
+
 type RiderDelivery = DailyDelivery & {
   delivery_note_client?: string;
   skip_status?: string;
   skip_req_id?: string;
   selected_meal_label?: string;
   meal_qty?: number;
+  meal_qty_override?: number | null;
 };
+
+function formatShortDate(iso: string) {
+  return new Date(`${String(iso).slice(0, 10)}T12:00:00+05:30`).toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'Asia/Kolkata',
+  });
+}
 
 function extractStopLocation(d: RiderDelivery): string {
   if (d.gmap_link) {
@@ -53,6 +74,7 @@ export default function DeliveryTodayPage() {
   const router = useRouter();
   const [date, setDate] = useState(dateStr(new Date()));
   const [deliveries, setDeliveries] = useState<RiderDelivery[]>([]);
+  const [pastUnreturned, setPastUnreturned] = useState<PastBoxRow[]>([]);
   const [boxDrafts, setBoxDrafts] = useState<Record<string, BoxReturnStatus>>({});
   const [mealTab, setMealTab] = useState<MealTab>('Lunch');
   const [loading, setLoading] = useState(true);
@@ -74,6 +96,7 @@ export default function DeliveryTodayPage() {
     if (res.status === 401) { router.push('/login'); return; }
     const data = await res.json();
     setDeliveries(data.data ?? []);
+    setPastUnreturned(data.pastUnreturned ?? []);
     setLoading(false);
   }, [router, date]);
 
@@ -113,13 +136,18 @@ export default function DeliveryTodayPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         status,
+        expected_override: targetRow ? targetRow.meal_qty_override ?? null : undefined,
         delivery_note: status === 'not_available' ? 'Client not available at site' : undefined,
         box_return_status: boxStatus,
       }),
     });
     setUpdating(null);
     await load();
-    if (res.ok && status === 'delivered' && targetRow) {
+    if (!res.ok) {
+      alert('Could not save the delivery. Check the latest assignment and box count.');
+      return;
+    }
+    if (status === 'delivered' && targetRow) {
       setPostDeliveryNotify({
         name: targetRow.client_name || 'Customer',
         phone: targetRow.phone_number,
@@ -144,6 +172,25 @@ export default function DeliveryTodayPage() {
     load();
   }
 
+  async function markBoxesReturned(ids: string[]) {
+    if (ids.length === 0) return;
+    setUpdating(ids[0]);
+    try {
+      await Promise.all(
+        ids.map((id) =>
+          fetch(`/api/delivery/deliveries/${id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ box_return_status: 'returned' }),
+          })
+        )
+      );
+      await load();
+    } finally {
+      setUpdating(null);
+    }
+  }
+
   async function signOut() {
     setSigningOut(true);
     await fetch('/api/auth/logout', { method: 'POST' });
@@ -160,6 +207,25 @@ export default function DeliveryTodayPage() {
   const doneCount  = filtered.filter((d) => d.status === 'delivered').length;
   const totalCount = filtered.length;
   const progress   = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+
+  const toDeliverClientIds = new Set(toDeliver.map((d) => d.client_id));
+  const standalonePastGroups = Array.from(
+    pastUnreturned
+      .filter((p) => !toDeliverClientIds.has(p.client_id))
+      .reduce((acc, row) => {
+        const g = acc.get(row.client_id) || {
+          client_id: row.client_id,
+          client_name: row.client_name,
+          phone_number: row.phone_number,
+          location: row.location,
+          items: [] as PastBoxRow[],
+        };
+        g.items.push(row);
+        acc.set(row.client_id, g);
+        return acc;
+      }, new Map<string, { client_id: string; client_name: string; phone_number: string | null; location: string | null; items: PastBoxRow[] }>())
+      .values()
+  );
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--color-bg)', display: 'flex', flexDirection: 'column' }}>
@@ -291,12 +357,12 @@ export default function DeliveryTodayPage() {
                       <div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                           <span style={{ fontSize: 16, fontWeight: 800, color: 'var(--color-text)' }}>{d.client_name}</span>
-                          {(d.meal_qty || 1) > 1 && (
+                          {d.meal_qty != null && (
                             <span style={{
                               fontSize: 10.5, fontWeight: 800, padding: '2px 7px', borderRadius: 4,
                               background: '#FEF3C7', color: '#92400E', border: '1px solid #FDE68A',
                             }}>
-                              ×{d.meal_qty} Boxes
+                              ×{d.meal_qty} {d.meal_qty === 1 ? 'Box' : 'Boxes'}
                             </span>
                           )}
                           <span style={{
@@ -347,6 +413,79 @@ export default function DeliveryTodayPage() {
                         📝 &quot;{d.delivery_note_client}&quot;
                       </div>
                     )}
+
+                    {/* Past unreturned boxes owed by this client */}
+                    {(() => {
+                      const owedBoxes = pastUnreturned.filter((p) => p.client_id === d.client_id);
+                      if (owedBoxes.length === 0) return null;
+                      return (
+                        <div style={{
+                          marginBottom: 10,
+                          padding: '9px 10px',
+                          borderRadius: 10,
+                          background: '#FEF2F2',
+                          border: '1px solid #FCA5A5',
+                        }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 11.5, fontWeight: 800, color: '#991B1B' }}>
+                              ⚠️ {owedBoxes.length} Past Unreturned Box{owedBoxes.length > 1 ? 'es' : ''}
+                            </span>
+                            {owedBoxes.length > 1 && (
+                              <button
+                                type="button"
+                                disabled={updating !== null}
+                                onClick={() => markBoxesReturned(owedBoxes.map((b) => b.id))}
+                                style={{
+                                  padding: '4px 9px',
+                                  borderRadius: 7,
+                                  border: 'none',
+                                  background: '#16A34A',
+                                  color: 'white',
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                ✓ Mark All Returned ({owedBoxes.length})
+                              </button>
+                            )}
+                          </div>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                            {owedBoxes.map((b) => (
+                              <div key={b.id} style={{
+                                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                                background: 'white', borderRadius: 8, padding: '5px 8px', border: '1px solid #FECACA',
+                              }}>
+                                <span style={{ fontSize: 11.5, fontWeight: 700, color: '#374151' }}>
+                                  {formatShortDate(b.date)} · {b.meal_type}
+                                  <span style={{ color: b.box_return_status === 'not_returned' ? '#B91C1C' : '#B45309', marginLeft: 6 }}>
+                                    ({b.box_return_status === 'not_returned' ? 'Not Returned' : 'Pending'})
+                                  </span>
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={updating === b.id}
+                                  onClick={() => markBoxesReturned([b.id])}
+                                  style={{
+                                    padding: '4px 8px',
+                                    borderRadius: 6,
+                                    border: 'none',
+                                    background: '#16A34A',
+                                    color: 'white',
+                                    fontSize: 10.5,
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {updating === b.id ? '…' : '✓ Returned'}
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {/* Box return status picker */}
                     <div style={{ marginBottom: 10 }}>
@@ -491,9 +630,84 @@ export default function DeliveryTodayPage() {
             )}
 
             {filtered.length === 0 && (
-              <div style={{ textAlign: 'center', padding: '60px 0', color: 'var(--color-text-light)' }}>
+              <div style={{ textAlign: 'center', padding: '44px 0', color: 'var(--color-text-light)' }}>
                 <div style={{ fontSize: 40, marginBottom: 12 }}>🎉</div>
                 <div style={{ fontSize: 14, fontWeight: 600 }}>No deliveries assigned for {mealTab}.</div>
+              </div>
+            )}
+
+            {standalonePastGroups.length > 0 && (
+              <div style={{ marginTop: 22 }}>
+                <div style={{
+                  fontSize: 11, fontWeight: 800, color: '#991B1B',
+                  textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 10,
+                }}>
+                  📦 Past Unreturned Boxes to Collect ({standalonePastGroups.reduce((s, g) => s + g.items.length, 0)})
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {standalonePastGroups.map((grp) => (
+                    <div key={grp.client_id} style={{
+                      background: '#FEF2F2', border: '1.5px solid #FCA5A5',
+                      borderRadius: 14, padding: 12,
+                    }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+                        <div>
+                          <div style={{ fontSize: 14.5, fontWeight: 800, color: 'var(--color-text)' }}>
+                            {grp.client_name}
+                            <span style={{
+                              marginLeft: 8, fontSize: 11, fontWeight: 800, padding: '2px 7px',
+                              borderRadius: 999, background: '#FEE2E2', color: '#991B1B',
+                            }}>
+                              {grp.items.length} box{grp.items.length > 1 ? 'es' : ''}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--color-text-muted)', marginTop: 2 }}>
+                            {grp.phone_number ? `📞 ${grp.phone_number}` : ''} {grp.location ? `· 📍 ${grp.location}` : ''}
+                          </div>
+                        </div>
+                        {grp.items.length > 1 && (
+                          <button
+                            type="button"
+                            disabled={updating !== null}
+                            onClick={() => markBoxesReturned(grp.items.map((x) => x.id))}
+                            style={{
+                              padding: '5px 10px', borderRadius: 8, border: 'none',
+                              background: '#16A34A', color: 'white', fontSize: 11, fontWeight: 700, cursor: 'pointer',
+                            }}
+                          >
+                            ✓ Mark All Returned ({grp.items.length})
+                          </button>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {grp.items.map((item) => (
+                          <div key={item.id} style={{
+                            display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                            background: 'white', borderRadius: 8, padding: '6px 10px', border: '1px solid #FECACA',
+                          }}>
+                            <span style={{ fontSize: 12, fontWeight: 700, color: '#374151' }}>
+                              {formatShortDate(item.date)} · {item.meal_type}
+                              <span style={{ color: item.box_return_status === 'not_returned' ? '#B91C1C' : '#B45309', marginLeft: 6 }}>
+                                ({item.box_return_status === 'not_returned' ? 'Not Returned' : 'Pending'})
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              disabled={updating === item.id}
+                              onClick={() => markBoxesReturned([item.id])}
+                              style={{
+                                padding: '5px 10px', borderRadius: 7, border: 'none',
+                                background: '#16A34A', color: 'white', fontSize: 11, fontWeight: 700, cursor: 'pointer',
+                              }}
+                            >
+                              {updating === item.id ? '…' : '✓ Returned'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </>
@@ -513,7 +727,7 @@ export default function DeliveryTodayPage() {
             </h3>
             <p style={{ fontSize: 13.5, color: 'var(--color-text)', lineHeight: 1.5, margin: '0 0 12px' }}>
               Mark <strong>{confirmDeliveryTarget.meal_type}</strong>
-              {(confirmDeliveryTarget.meal_qty || 1) > 1 ? ` (×${confirmDeliveryTarget.meal_qty} Boxes)` : ''} for{' '}
+              {` (×${confirmDeliveryTarget.meal_qty ?? 1} ${(confirmDeliveryTarget.meal_qty ?? 1) === 1 ? 'Box' : 'Boxes'})`} for{' '}
               <strong>{confirmDeliveryTarget.client_name}</strong> as <strong>Delivered</strong>?
             </p>
             <div style={{
