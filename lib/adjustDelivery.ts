@@ -70,7 +70,7 @@ export async function adjustDelivery(input: Adjustment, adminId: string, restore
       await db.query(
         `UPDATE daily_deliveries
          SET status = CASE WHEN delivery_person_id IS NULL THEN 'pending' ELSE 'assigned' END,
-             meal_qty_override = NULL, skip_request_id = NULL
+             meal_qty_override = NULL, client_skip_qty = 0, skip_request_id = NULL
          WHERE id = $1`, [row.id]
       );
       await db.query(
@@ -92,13 +92,13 @@ export async function adjustDelivery(input: Adjustment, adminId: string, restore
              SET status = 'approved', is_admin_initiated = true, requested_by = $5, approved_by = $5, approved_at = NOW()
            RETURNING id
          )
-         UPDATE daily_deliveries SET status = 'skipped', meal_qty_override = NULL,
+         UPDATE daily_deliveries SET status = 'skipped', meal_qty_override = NULL, client_skip_qty = 0,
            skip_request_id = approved.id FROM approved WHERE daily_deliveries.id = $6`,
         [`skip_${randomUUID().replace(/-/g, '').slice(0, 12)}`, client_id, date, meal_type, adminId, row.id]
       );
     } else {
-      await db.query('UPDATE daily_deliveries SET meal_qty_override = $1 WHERE id = $2',
-        [next === row.plan_qty ? null : next, row.id]);
+      await db.query('UPDATE daily_deliveries SET meal_qty_override = $1, client_skip_qty = CASE WHEN $3 THEN 0 ELSE client_skip_qty END WHERE id = $2',
+        [next === row.plan_qty ? null : next, row.id, restore || next === row.plan_qty]);
     }
     await db.query('COMMIT');
     return NextResponse.json({ success: true, data: { meal_qty: next } });

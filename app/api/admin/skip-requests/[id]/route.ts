@@ -9,7 +9,7 @@ export async function PATCH(
 ) {
   try {
     const session = await getSession();
-    if (!session) return NextResponse.json<ApiResponse>({ success: false, error: 'Unauthorized' }, { status: 401 });
+    if (session?.role !== 'admin') return NextResponse.json<ApiResponse>({ success: false, error: 'Unauthorized' }, { status: 401 });
 
     const { id } = await params;
     const { status } = await req.json();
@@ -21,6 +21,16 @@ export async function PATCH(
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
+
+      const delivery = await db.query(
+        `SELECT dd.status FROM daily_deliveries dd
+         JOIN skip_requests sr USING (client_id, date, meal_type)
+         WHERE sr.id = $1 FOR UPDATE OF dd`, [id]
+      );
+      if (status === 'approved' && ['delivered', 'not_available'].includes(delivery.rows[0]?.status)) {
+        await db.query('ROLLBACK');
+        return NextResponse.json({ success: false, error: 'Delivery already completed.' }, { status: 409 });
+      }
 
       // Update skip request
       const updated = await db.query(
@@ -42,7 +52,7 @@ export async function PATCH(
       if (status === 'approved') {
         await db.query(
           `UPDATE daily_deliveries
-           SET status = 'skipped', meal_qty_override = NULL, skip_request_id = $1
+           SET status = 'skipped', meal_qty_override = NULL, client_skip_qty = 0, skip_request_id = $1
            WHERE client_id = $2 AND date = $3 AND meal_type = $4`,
           [id, skip.client_id, skip.date, skip.meal_type]
         );

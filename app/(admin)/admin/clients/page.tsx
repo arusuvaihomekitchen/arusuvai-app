@@ -983,7 +983,7 @@ export default function AdminClientsPage() {
             }
           `}</style>
           <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', minWidth: 700 }}>
+            <table className="clients-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', minWidth: 700 }}>
               <thead>
                 <tr style={{ background: 'var(--color-bg)', borderBottom: '1.5px solid var(--color-border)' }}>
                   <th style={{ ...thStyle, width: 50 }}>S.No</th>
@@ -1441,6 +1441,11 @@ export default function AdminClientsPage() {
               </div>
             </div>
 
+            <div className="price-review">
+              <strong>{onbEdit.meal_types.map(meal => `${meal} ×${meal === 'Breakfast' ? onbEdit.breakfast_qty : meal === 'Lunch' ? onbEdit.lunch_qty : onbEdit.dinner_qty}`).join(' · ')}</strong>
+              <div>Entered total ₹{Number(onbEdit.amount || 0).toLocaleString('en-IN')} · {Number(selectedOnb.delivery_charge) > 0 ? `Delivery ₹${selectedOnb.delivery_charge}/month` : 'Free delivery'}</div>
+              Only the entered total will be recorded. Check the delivery fee before activating.
+            </div>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
               <Button type="button" variant="ghost" disabled={reviewingOnb === selectedOnb.id} onClick={() => setSelectedOnb(null)}>
                 Cancel

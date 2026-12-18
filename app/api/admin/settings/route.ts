@@ -1,3 +1,4 @@
+import { extractCoordsFromLink } from '@/lib/routeOptimizer';
 import { NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
@@ -32,6 +33,15 @@ export async function PUT(request: Request) {
       return NextResponse.json({ success: false, error: 'Invalid payload' }, { status: 400 });
     }
 
+    if ('kitchen_gmap_link' in settings || 'kitchen_lat' in settings || 'kitchen_lng' in settings) {
+      const link = settings.kitchen_gmap_link;
+      const pin = typeof link === 'string' && extractCoordsFromLink(link);
+      if (!pin) {
+        return NextResponse.json({ success: false, error: 'Pick a pin on the map or paste a link with latitude and longitude. Short links cannot be verified.' }, { status: 400 });
+      }
+      settings.kitchen_lat = String(pin.lat);
+      settings.kitchen_lng = String(pin.lng);
+    }
     const client = await pool.connect();
     try {
       await client.query('BEGIN');

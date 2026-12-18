@@ -1,4 +1,4 @@
-import { quantityColumns, quantityJoin } from '@/lib/deliveryQuantity';
+import { planQuantities, quantityColumns, quantityJoin } from '@/lib/deliveryQuantity';
 import pool from '@/lib/db';
 import { getWeekdayNameIST, resolveEffectiveDiet } from '@/lib/mealCutoff';
 import type { BoxReturnStatus, DietSchedule, MealChoice } from '@/types';
@@ -31,6 +31,7 @@ export interface EnrichedTodayDelivery {
   meal_choice_overridden_by_admin: boolean;
   meal_qty: number;
   plan_qty: number;
+  returned_qty?: number | null;
   box_return_status: BoxReturnStatus;
   box_return_updated_at: string | null;
   has_alternative: boolean;
@@ -45,30 +46,10 @@ export interface EnrichedTodayDelivery {
 // Existing deliveries retain their assignment, choice, status and return history.
 async function syncDeliveries(date: string) {
   await pool.query(
-    `WITH latest AS (
-       SELECT DISTINCT ON (s.client_id, m.meal_type)
-              s.client_id, m.meal_type, s.start_date, s.end_date
-       FROM subscriptions s
-       JOIN users u ON u.id = s.client_id AND u.role = 'client' AND u.is_active
-       CROSS JOIN LATERAL (VALUES
-         ('Breakfast', s.subscribe_breakfast),
-         ('Lunch', s.subscribe_lunch),
-         ('Dinner', s.subscribe_dinner)
-       ) m(meal_type, subscribed)
-       WHERE s.status = 'active' AND s.start_date <= $1::date AND m.subscribed
-       ORDER BY s.client_id, m.meal_type, s.created_at DESC, s.id DESC
-     ), eligible AS (
-       SELECT l.client_id, l.meal_type
-       FROM latest l
-       WHERE l.end_date >= $1::date OR (
-         SELECT COUNT(*) FROM skip_requests sr
-         WHERE sr.client_id = l.client_id AND sr.meal_type = l.meal_type
-           AND sr.status = 'approved' AND sr.date >= l.start_date
-       ) >= (
-         -- Service days in (end_date, date] = elapsed days minus Sundays.
-         ($1::date - l.end_date)
-         - (($1::date - l.end_date + EXTRACT(DOW FROM l.end_date)::int) / 7)
-       )
+    `WITH eligible AS (
+       SELECT q.client_id, q.meal_type
+       FROM (${planQuantities('$1')}) q
+       JOIN users u ON u.id = q.client_id AND u.role = 'client' AND u.is_active
      ), obsolete AS (
        DELETE FROM daily_deliveries dd
        WHERE dd.date = $1 AND dd.status IN ('pending', 'assigned', 'skipped')

@@ -85,9 +85,9 @@ export default async function UnifiedMenuPage() {
         .up-cta-inner { max-width: 520px; margin: 0 auto; }
 
         @media (max-width: 860px) {
-          .up-hero { grid-template-columns: 1fr; min-height: auto; }
+          .up-hero { grid-template-columns: minmax(0, 1fr); min-height: auto; }
           .up-hero-left { padding: 48px 24px 36px; order: 1; }
-          .up-hero-right { min-height: 200px; max-height: 280px; order: 2; aspect-ratio: 16/9; }
+          .up-hero-right { min-width: 0; width: 100%; min-height: 0; max-height: 280px; order: 2; aspect-ratio: 16/9; }
           .up-section, .up-cta { padding: 32px 24px 52px; }
         }
       `}</style>

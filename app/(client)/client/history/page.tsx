@@ -217,7 +217,7 @@ export default function ClientHistoryPage() {
                           color: skipped ? '#6B7280' : 'var(--color-text)',
                           textDecoration: skipped ? 'line-through' : 'none',
                         }}>
-                          {getLocalizedMealName(d.meal_type)}
+                          {getLocalizedMealName(d.meal_type)}{!skipped && d.meal_qty ? ` ×${d.meal_qty}` : ''}
                         </div>
                         <div style={{ fontSize: 11, color: 'var(--color-text-light)' }}>
                           {d.status === 'delivered' && d.delivered_at

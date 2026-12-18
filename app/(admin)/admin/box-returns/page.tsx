@@ -1,5 +1,6 @@
 'use client';
 
+import BoxCount from '@/components/ui/BoxCount';
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import type { BoxReturnStatus } from '@/types';
@@ -16,6 +17,8 @@ interface BoxReturnRow {
   meal_type: string;
   delivery_person_name: string | null;
   delivered_at: string | null;
+  boxes: number;
+  collected: number;
   box_return_status: BoxReturnStatus;
   box_return_updated_at: string | null;
 }
@@ -46,14 +49,15 @@ export default function AdminBoxReturnsPage() {
     loadData();
   }, [loadData]);
 
-  async function updateStatus(id: string, box_return_status: BoxReturnStatus) {
+  async function updateStatus(id: string, box_return_status: BoxReturnStatus, returned_qty?: number) {
     setUpdatingId(id);
     try {
       const res = await fetch(`/api/admin/deliveries/${id}/box-return`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ box_return_status }),
+        body: JSON.stringify({ box_return_status, returned_qty }),
       });
+      if (!res.ok) alert('Could not save the return count. Please retry.');
       if (res.ok) {
         invalidateCache('/api/admin/today');
         await loadData();
@@ -215,6 +219,8 @@ export default function AdminBoxReturnsPage() {
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {groupedClients.map((grp) => {
+            const due = grp.items.reduce((sum, i) => sum + i.boxes - i.collected, 0);
+            const returned = grp.items.reduce((sum, i) => sum + i.collected, 0);
             const unreturnedIds = grp.items.filter((i) => i.box_return_status !== 'returned').map((i) => i.id);
             const hasNotRet = grp.items.some((i) => i.box_return_status === 'not_returned');
             const allRet = unreturnedIds.length === 0;
@@ -253,8 +259,8 @@ export default function AdminBoxReturnsPage() {
                         color: unreturnedIds.length > 0 ? '#991B1B' : '#166534',
                       }}>
                         {unreturnedIds.length > 0
-                          ? `${unreturnedIds.length} Box${unreturnedIds.length > 1 ? 'es' : ''} Pending`
-                          : `${grp.items.length} Returned`}
+                          ? `${due} Box${due > 1 ? 'es' : ''} Pending`
+                          : `${returned} Returned`}
                       </span>
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 3 }}>
@@ -280,7 +286,7 @@ export default function AdminBoxReturnsPage() {
                     >
                       {updatingId && unreturnedIds.includes(updatingId)
                         ? 'Saving…'
-                        : `✓ Mark All Returned (${unreturnedIds.length})`}
+                        : `✓ Mark All Returned (${due})`}
                     </button>
                   )}
                 </div>
@@ -368,6 +374,8 @@ export default function AdminBoxReturnsPage() {
                             <option value="returned">Returned</option>
                             <option value="not_returned">Not Returned</option>
                           </select>
+                          <BoxCount total={r.boxes} collected={r.collected} disabled={!!updatingId}
+                            onSave={n => updateStatus(r.id, 'not_returned', n)} />
                         </div>
                       </div>
                     );

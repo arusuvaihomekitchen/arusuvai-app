@@ -127,7 +127,7 @@ export function getCurrentActiveSubscriptions<T extends Subscription>(
     if (s.status !== 'active' || !s.start_date || !s.end_date) return false;
     const startStr = toISTDateString(s.start_date);
     const endStr = toISTDateString(s.end_date);
-    if (!endStr) return false;
+    if (!endStr || startStr > todayStr) return false;
     if (endStr >= todayStr) return true;
 
     const enabledMeals: string[] = [];

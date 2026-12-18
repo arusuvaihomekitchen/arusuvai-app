@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { randomUUID } from 'crypto';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
 import type { ApiResponse } from '@/types';
@@ -7,7 +6,7 @@ import type { ApiResponse } from '@/types';
 export async function POST(req: NextRequest) {
   try {
     const session = await getSession();
-    if (!session) return NextResponse.json<ApiResponse>({ success: false, error: 'Unauthorized' }, { status: 401 });
+    if (session?.role !== 'admin') return NextResponse.json<ApiResponse>({ success: false, error: 'Unauthorized' }, { status: 401 });
 
     const body = await req.json();
     const { date, meal_type } = body;
@@ -16,50 +15,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json<ApiResponse>({ success: false, error: 'date and meal_type are required' }, { status: 400 });
     }
 
-    const db = await pool.connect();
-    try {
-      await db.query('BEGIN');
-
-      // Find all pending or assigned deliveries for this date and meal type
-      const deliveries = await db.query(
-        `SELECT id, client_id FROM daily_deliveries
-         WHERE date = $1 AND meal_type = $2 AND status IN ('pending', 'assigned')`,
-        [date, meal_type]
-      );
-
-      for (const row of deliveries.rows) {
-        const skipId = `skip_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-
-        // Insert skip request
-        await db.query(
-          `INSERT INTO skip_requests (id, client_id, date, meal_type, status, is_admin_initiated, requested_by, approved_by, approved_at)
-           VALUES ($1, $2, $3, $4, 'approved', true, $5, $5, NOW())
-           ON CONFLICT (client_id, date, meal_type) DO UPDATE SET status = 'approved', approved_by = $5, approved_at = NOW()`,
-          [skipId, row.client_id, date, meal_type, session.id]
-        );
-
-        const skip = await db.query(
-          `SELECT id FROM skip_requests WHERE client_id = $1 AND date = $2 AND meal_type = $3`,
-          [row.client_id, date, meal_type]
-        );
-
-        // Update delivery status
-        await db.query(
-          `UPDATE daily_deliveries
-           SET status = 'skipped', meal_qty_override = NULL, skip_request_id = $1
-           WHERE id = $2`,
-          [skip.rows[0].id, row.id]
-        );
-      }
-
-      await db.query('COMMIT');
-      return NextResponse.json<ApiResponse>({ success: true, data: { skippedCount: deliveries.rowCount } });
-    } catch (e) {
-      await db.query('ROLLBACK');
-      throw e;
-    } finally {
-      db.release();
-    }
+    // Lock and skip only outstanding deliveries, in one atomic round trip.
+    const result = await pool.query(
+      `WITH targets AS (
+         SELECT id, client_id FROM daily_deliveries
+         WHERE date = $1 AND meal_type = $2 AND status IN ('pending', 'assigned')
+         ORDER BY id FOR UPDATE
+       ), approved AS (
+         INSERT INTO skip_requests (id, client_id, date, meal_type, status, is_admin_initiated, requested_by, approved_by, approved_at)
+         SELECT 'skip_' || gen_random_uuid()::text, client_id, $1, $2, 'approved', true, $3, $3, NOW()
+         FROM targets
+         ON CONFLICT (client_id, date, meal_type) DO UPDATE
+           SET status = 'approved', is_admin_initiated = true, approved_by = $3, approved_at = NOW()
+         RETURNING id, client_id
+       )
+       UPDATE daily_deliveries dd
+       SET status = 'skipped', meal_qty_override = NULL, client_skip_qty = 0, skip_request_id = approved.id
+       FROM targets JOIN approved USING (client_id)
+       WHERE dd.id = targets.id`, [date, meal_type, session.id]
+    );
+    return NextResponse.json<ApiResponse>({ success: true, data: { skippedCount: result.rowCount } });
   } catch (err) {
     console.error('[admin/skip-all POST]', err);
     return NextResponse.json<ApiResponse>({ success: false, error: 'Server error' }, { status: 500 });

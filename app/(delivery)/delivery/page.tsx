@@ -2,6 +2,9 @@
 
 import React, { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
+import BoxCount from '@/components/ui/BoxCount';
+import QuantityStepper from '@/components/ui/QuantityStepper';
+import { buildMultiStopRouteUrls } from '@/lib/routeLinks';
 import Badge from '@/components/ui/Badge';
 import Modal from '@/components/ui/Modal';
 import Button from '@/components/ui/Button';
@@ -18,6 +21,9 @@ type PastBoxRow = {
   date: string;
   meal_type: string;
   box_return_status: BoxReturnStatus;
+  outstanding: number;
+  boxes: number;
+  collected: number;
 };
 
 type RiderDelivery = DailyDelivery & {
@@ -25,6 +31,7 @@ type RiderDelivery = DailyDelivery & {
   skip_status?: string;
   skip_req_id?: string;
   selected_meal_label?: string;
+  returned_qty?: number | null;
   meal_qty?: number;
   meal_qty_override?: number | null;
   route_stop_number?: number | null;
@@ -38,59 +45,6 @@ function formatShortDate(iso: string) {
     month: 'short',
     timeZone: 'Asia/Kolkata',
   });
-}
-
-function extractStopLocation(d: RiderDelivery): string {
-  if (d.route_coords) {
-    return `${d.route_coords.lat.toFixed(6)},${d.route_coords.lng.toFixed(6)}`;
-  }
-  if (d.gmap_link) {
-    const coordMatch = d.gmap_link.match(/(-?\d+\.\d+),\s*(-?\d+\.\d+)/);
-    if (coordMatch) return `${coordMatch[1]},${coordMatch[2]}`;
-  }
-  return [d.location, d.pincode, 'Chennai'].filter(Boolean).join(', ');
-}
-
-function buildMultiStopRouteUrls(stops: RiderDelivery[]): Array<{ label: string; url: string }> {
-  if (stops.length === 0) return [];
-  const seenKeys = new Set<string>();
-  const uniquePoints: Array<{ point: string; fallbackLink?: string | null }> = [];
-  for (const s of stops) {
-    const pt = extractStopLocation(s);
-    if (!pt) continue;
-    const key = s.route_coords
-      ? `${s.route_coords.lat.toFixed(4)},${s.route_coords.lng.toFixed(4)}`
-      : pt.toLowerCase();
-    if (seenKeys.has(key)) continue;
-    seenKeys.add(key);
-    uniquePoints.push({ point: pt, fallbackLink: s.gmap_link });
-  }
-  if (uniquePoints.length === 0) return [];
-  if (uniquePoints.length === 1) {
-    const only = uniquePoints[0];
-    return [{
-      label: '🗺️ Open Route (1 stop)',
-      url: only.fallbackLink || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(only.point)}`,
-    }];
-  }
-  const batches: Array<{ label: string; url: string }> = [];
-  for (let start = 0; start < uniquePoints.length; start += 10) {
-    const chunk = uniquePoints.slice(start, start + 10);
-    const dest = chunk[chunk.length - 1].point;
-    const waypoints = chunk.slice(0, -1).map((c) => c.point).join('|');
-    const url = chunk.length === 1
-      ? (chunk[0].fallbackLink || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(dest)}`)
-      : `https://www.google.com/maps/dir/?api=1&waypoints=${encodeURIComponent(waypoints)}&destination=${encodeURIComponent(dest)}&travelmode=two-wheeler`;
-    const fromNum = start + 1;
-    const toNum = start + chunk.length;
-    batches.push({
-      label: uniquePoints.length <= 10
-        ? `🗺️ Open Full Route (${uniquePoints.length} stops)`
-        : `🗺️ Route Stops ${fromNum}–${toNum}`,
-      url,
-    });
-  }
-  return batches;
 }
 
 type MealTab = 'Breakfast' | 'Lunch' | 'Dinner';
@@ -111,6 +65,7 @@ export default function DeliveryTodayPage() {
   const [date, setDate] = useState(dateStr(new Date()));
   const [deliveries, setDeliveries] = useState<RiderDelivery[]>([]);
   const [pastUnreturned, setPastUnreturned] = useState<PastBoxRow[]>([]);
+  const [returnedCount, setReturnedCount] = useState(0);
   const [boxDrafts, setBoxDrafts] = useState<Record<string, BoxReturnStatus>>({});
   const [mealTab, setMealTab] = useState<MealTab>('Lunch');
   const [loading, setLoading] = useState(true);
@@ -172,14 +127,16 @@ export default function DeliveryTodayPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         status,
+        expected_qty: targetRow?.meal_qty,
+        returned_qty: status === 'delivered' && boxStatus === 'not_returned' ? returnedCount : undefined,
         expected_override: targetRow ? targetRow.meal_qty_override ?? null : undefined,
         delivery_note: status === 'not_available' ? 'Client not available at site' : undefined,
         box_return_status: boxStatus,
       }),
-    });
+    }).catch(() => null);
     setUpdating(null);
     await load();
-    if (!res.ok) {
+    if (!res?.ok) {
       alert('Could not save the delivery. Check the latest assignment and box count.');
       return;
     }
@@ -197,13 +154,14 @@ export default function DeliveryTodayPage() {
     }
   }
 
-  async function updateBoxOnly(id: string, box_return_status: BoxReturnStatus) {
+  async function updateBoxOnly(id: string, box_return_status: BoxReturnStatus, returned_qty?: number) {
     setUpdating(id);
-    await fetch(`/api/delivery/deliveries/${id}`, {
+    const response = await fetch(`/api/delivery/deliveries/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ box_return_status }),
-    });
+      body: JSON.stringify({ box_return_status, returned_qty }),
+    }).catch(() => null);
+    if (!response?.ok) alert('Could not update the return. Please try again.');
     setUpdating(null);
     load();
   }
@@ -239,6 +197,7 @@ export default function DeliveryTodayPage() {
 
   const filtered   = deliveries.filter((d) => d.meal_type === mealTab);
   const toDeliver  = filtered.filter((d) => d.status === 'assigned');
+  const routes = buildMultiStopRouteUrls(toDeliver);
   const done       = filtered.filter((d) => ['delivered', 'not_available'].includes(d.status));
   const bfastCount = deliveries.filter((d) => d.meal_type === 'Breakfast').length;
   const lunchCount = deliveries.filter((d) => d.meal_type === 'Lunch').length;
@@ -339,7 +298,8 @@ export default function DeliveryTodayPage() {
       </div>
 
       {/* List */}
-      <main style={{ flex: 1, padding: '14px 16px', maxWidth: 600, width: '100%', margin: '0 auto' }}>
+      <main className="rider-grid">
+        <aside>
         {/* Date navigator */}
         <div style={{
           background: 'white', border: '1px solid var(--color-border)',
@@ -357,12 +317,7 @@ export default function DeliveryTodayPage() {
           <button onClick={() => navDate(1)} style={navBtnStyle}>›</button>
         </div>
 
-        {loading ? (
-          <div style={{ textAlign: 'center', padding: 40, color: 'var(--color-text-light)' }}>Loading your list…</div>
-        ) : (
-          <>
-            {toDeliver.length > 0 && (
-              <>
+        {!loading && toDeliver.length > 0 && (
                 <div style={{
                   display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap',
                   marginBottom: 10,
@@ -373,9 +328,9 @@ export default function DeliveryTodayPage() {
                   }}>
                     To Deliver — {toDeliver.length} remaining (Route Order)
                   </div>
-                  {buildMultiStopRouteUrls(toDeliver).length > 0 && (
+                  {routes.length > 0 && (
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {buildMultiStopRouteUrls(toDeliver).map((routeLink) => (
+                      {routes.map((routeLink) => (
                         <a
                           key={routeLink.label}
                           href={routeLink.url}
@@ -392,6 +347,15 @@ export default function DeliveryTodayPage() {
                     </div>
                   )}
                 </div>
+        )}
+        </aside>
+        <section>
+        {loading ? (
+          <div style={{ textAlign: 'center', padding: 40, color: 'var(--color-text-light)' }}>Loading your list…</div>
+        ) : (
+          <>
+            {toDeliver.length > 0 && (
+              <>
                 {toDeliver.map((d, idx) => (
                   <div key={d.id} style={{
                     background: 'white', border: '1.5px solid var(--color-border)',
@@ -483,7 +447,7 @@ export default function DeliveryTodayPage() {
                           <PastUnreturnedList
                             items={owedBoxes}
                             updating={updating}
-                            onMarkReturned={markBoxesReturned}
+                            onMarkReturned={markBoxesReturned} onCount={updateBoxOnly}
                           />
                         </div>
                       );
@@ -527,7 +491,7 @@ export default function DeliveryTodayPage() {
 
                     <div style={{ display: 'flex', gap: 8 }}>
                       <button
-                        onClick={() => setConfirmDeliveryTarget(d)}
+                        onClick={() => { setReturnedCount(0); setConfirmDeliveryTarget(d); }}
                         disabled={updating === d.id}
                         style={{
                           flex: 2, padding: '11px',
@@ -600,9 +564,11 @@ export default function DeliveryTodayPage() {
                         )}
                       </div>
                     </div>
-                    <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <select
+                    <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, maxWidth: '100%' }}>
+                      {d.status === 'delivered' && <BoxCount total={d.meal_qty ?? 1} collected={d.returned_qty ?? (d.box_return_status === 'returned' ? d.meal_qty ?? 1 : 0)}
+                        disabled={!!updating} onSave={n => updateBoxOnly(d.id, 'not_returned', n)} />}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        {d.status === 'delivered' && <select
                           aria-label={`Box status for ${d.client_name}`}
                           value={d.box_return_status || 'pending'}
                           disabled={updating === d.id}
@@ -620,7 +586,7 @@ export default function DeliveryTodayPage() {
                           <option value="pending">📦 Pending</option>
                           <option value="returned">📦 Returned</option>
                           <option value="not_returned">⚠️ Not Returned</option>
-                        </select>
+                        </select>}
                         <span style={{
                           background: d.status === 'delivered' ? '#22C55E' : 'var(--color-accent)',
                           color: 'white',
@@ -685,7 +651,7 @@ export default function DeliveryTodayPage() {
                       <PastUnreturnedList
                         items={grp.items}
                         updating={updating}
-                        onMarkReturned={markBoxesReturned}
+                        onMarkReturned={markBoxesReturned} onCount={updateBoxOnly}
                       />
                     </div>
                   ))}
@@ -694,6 +660,7 @@ export default function DeliveryTodayPage() {
             )}
           </>
         )}
+        </section>
       </main>
 
       {/* Delivery Confirmation Warning Modal */}
@@ -721,9 +688,16 @@ export default function DeliveryTodayPage() {
                 {(boxDrafts[confirmDeliveryTarget.id] || confirmDeliveryTarget.box_return_status || 'pending') === 'returned'
                   ? '✓ Returned'
                   : (boxDrafts[confirmDeliveryTarget.id] || confirmDeliveryTarget.box_return_status || 'pending') === 'not_returned'
-                  ? '✕ Not Returned'
+                  ? `${returnedCount} of ${confirmDeliveryTarget.meal_qty ?? 1} returned`
                   : '⏳ Pending'}
               </strong>
+              {(confirmDeliveryTarget.meal_qty ?? 1) > 1 &&
+                (boxDrafts[confirmDeliveryTarget.id] || confirmDeliveryTarget.box_return_status) === 'not_returned' && (
+                  <div className="box-count">Boxes returned
+                    <QuantityStepper ariaLabel="Boxes returned" min={0} max={confirmDeliveryTarget.meal_qty ?? 1}
+                      value={returnedCount} onChange={setReturnedCount} />
+                  </div>
+              )}
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
               <Button
@@ -811,23 +785,25 @@ export default function DeliveryTodayPage() {
 function PastUnreturnedList({
   items,
   updating,
-  onMarkReturned,
+  onMarkReturned, onCount,
 }: {
   items: PastBoxRow[];
   updating: string | null;
+  onCount: (id: string, status: BoxReturnStatus, n: number) => void;
   onMarkReturned: (ids: string[]) => void;
 }) {
   const [expanded, setExpanded] = useState(items.length <= 2);
   const showAll = items.length <= 2 || expanded;
-  const notReturnedCount = items.filter((i) => i.box_return_status === 'not_returned').length;
-  const pendingCount = items.length - notReturnedCount;
+  const total = items.reduce((n, i) => n + i.outstanding, 0);
+  const notReturnedCount = items.reduce((n, i) => n + (i.box_return_status === 'not_returned' ? i.outstanding : 0), 0);
+  const pendingCount = total - notReturnedCount;
 
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
         <div>
           <span style={{ fontSize: 11.5, fontWeight: 800, color: '#991B1B' }}>
-            ⚠️ {items.length} Past Unreturned Box{items.length > 1 ? 'es' : ''}
+            ⚠️ {total} Past Unreturned Box{total > 1 ? 'es' : ''}
           </span>
           {items.length > 2 && (
             <div style={{ fontSize: 10.5, fontWeight: 600, color: '#7F1D1D', marginTop: 1 }}>
@@ -873,7 +849,7 @@ function PastUnreturnedList({
                 cursor: 'pointer',
               }}
             >
-              ✓ Mark All Returned ({items.length})
+              ✓ Mark All Returned ({total})
             </button>
           )}
         </div>
@@ -883,11 +859,11 @@ function PastUnreturnedList({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 6 }}>
           {items.map((b) => (
             <div key={b.id} style={{
-              display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+              display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8,
               background: 'white', borderRadius: 8, padding: '5px 8px', border: '1px solid #FECACA',
             }}>
               <span style={{ fontSize: 11.5, fontWeight: 700, color: '#374151' }}>
-                {formatShortDate(b.date)} · {b.meal_type}
+                {formatShortDate(b.date)} · {b.meal_type} ×{b.outstanding}
                 <span style={{ color: b.box_return_status === 'not_returned' ? '#B91C1C' : '#B45309', marginLeft: 6 }}>
                   ({b.box_return_status === 'not_returned' ? 'Not Returned' : 'Pending'})
                 </span>
@@ -910,6 +886,8 @@ function PastUnreturnedList({
               >
                 {updating === b.id ? '…' : '✓ Returned'}
               </button>
+              <BoxCount total={b.boxes} collected={b.collected} disabled={!!updating}
+                onSave={n => onCount(b.id, 'not_returned', n)} />
             </div>
           ))}
         </div>

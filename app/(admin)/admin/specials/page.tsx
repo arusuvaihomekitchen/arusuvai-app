@@ -8,6 +8,7 @@ import type { TodaySpecial } from '@/types';
 
 export default function AdminSpecialsPage() {
   const [specials, setSpecials] = useState<TodaySpecial[]>([]);
+  const [loadError, setLoadError] = useState(false);
   const [loading, setLoading] = useState(true);
   
   const [showModal, setShowModal] = useState(false);
@@ -26,9 +27,11 @@ export default function AdminSpecialsPage() {
     try {
       const res = await fetch('/api/admin/specials');
       const json = await res.json();
-      if (json.success) setSpecials(json.data);
-    } catch (e) {
-      console.error(e);
+      if (!res.ok || !json.success) throw new Error('Specials unavailable');
+      setLoadError(false);
+      setSpecials(json.data);
+    } catch {
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -129,7 +132,12 @@ export default function AdminSpecialsPage() {
 
       {loading ? (
         <div style={{ textAlign: 'center', padding: 40, color: 'var(--color-text-light)' }}>Loading specials...</div>
-      ) : specials.length === 0 ? (
+      ) : loadError ? (
+          <div role="alert" style={{ textAlign: 'center', padding: 24 }}>
+            <p>We couldn’t load today’s specials.</p>
+            <Button onClick={loadSpecials}>Retry</Button>
+          </div>
+        ) : specials.length === 0 ? (
         <div style={{ textAlign: 'center', padding: 60, background: 'white', borderRadius: 16, border: '1px dashed var(--color-border)' }}>
           <div style={{ fontSize: 40, marginBottom: 12 }}>🍽️</div>
           <h3 style={{ fontSize: 16, fontWeight: 700, color: 'var(--color-text)' }}>No specials yet</h3>

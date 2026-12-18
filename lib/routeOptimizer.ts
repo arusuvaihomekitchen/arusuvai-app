@@ -13,8 +13,9 @@ export const DEFAULT_KITCHEN_COORDS: LatLng = {
 
 export function extractCoordsFromLink(link?: string | null): LatLng | null {
   if (!link) return null;
-  const placeMatch = link.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
-  const rawMatch = placeMatch || link.match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+  const decoded = link.replace(/%2c/gi, ',').replace(/%20/gi, ' ');
+  const placeMatch = decoded.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+  const rawMatch = placeMatch || decoded.match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
   if (!rawMatch) return null;
   const lat = Number(rawMatch[1]);
   const lng = Number(rawMatch[2]);

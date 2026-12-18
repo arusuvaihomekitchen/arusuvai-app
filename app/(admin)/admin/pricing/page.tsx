@@ -20,6 +20,7 @@ export default function AdminPricingPage() {
   const [kitchenLink, setKitchenLink] = useState('https://www.google.com/maps?q=13.060429,80.275070');
   const [savingKitchen, setSavingKitchen] = useState(false);
   const [kitchenSaved, setKitchenSaved] = useState(false);
+  const [pinError, setPinError] = useState('');
 
   const load = (bypassCache = false) => {
     setLoading(true);
@@ -47,12 +48,8 @@ export default function AdminPricingPage() {
     setSavingKitchen(true);
     setKitchenSaved(false);
     try {
-      const m = kitchenLink.match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
-      const settings: Record<string, string> = { kitchen_gmap_link: kitchenLink.trim() };
-      if (m) {
-        settings.kitchen_lat = m[1];
-        settings.kitchen_lng = m[2];
-      }
+      setPinError('');
+      const settings = { kitchen_gmap_link: kitchenLink.trim() };
       const res = await fetch('/api/admin/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -60,6 +57,9 @@ export default function AdminPricingPage() {
       });
       const json = await res.json();
       if (json.success) setKitchenSaved(true);
+      else setPinError(json.error || 'Could not save this pin.');
+    } catch {
+      setPinError('Could not confirm the pin. Check your connection and retry.');
     } finally {
       setSavingKitchen(false);
     }
@@ -240,17 +240,19 @@ export default function AdminPricingPage() {
           Riders&apos; optimized routes start from here (Triplicane Kitchen HQ). Drop a pin if you ever move.
         </div>
         <input
+          aria-label="Kitchen map link" disabled={savingKitchen}
           value={kitchenLink}
-          onChange={(e) => { setKitchenLink(e.target.value); setKitchenSaved(false); }}
+          onChange={(e) => { setKitchenLink(e.target.value); setKitchenSaved(false); setPinError(''); }}
           placeholder="https://www.google.com/maps?q=13.060429,80.275070"
           style={{ width: '100%', padding: '9px 12px', border: '1.5px solid var(--color-border)', borderRadius: 10, fontSize: 12, boxSizing: 'border-box' }}
         />
         <MapPickerToggle
           gmapLink={kitchenLink}
           areaHint="MJB St, Triplicane, Chennai 600005"
-          onSelectLink={(link) => { setKitchenLink(link); setKitchenSaved(false); }}
+          onSelectLink={(link) => { setKitchenLink(link); setKitchenSaved(false); setPinError(''); }}
         />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginTop: 12 }}>
+          {pinError && <p role="alert" style={{ color: '#991b1b', fontSize: 13 }}>{pinError}</p>}
           <Button size="sm" loading={savingKitchen} onClick={saveKitchenLocation}>
             Save Kitchen Location
           </Button>

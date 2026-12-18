@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
-import { addServiceDays } from '@/lib/dateUtils';
+import { todayIST } from '@/lib/dateUtils';
+import { planQuantities, quantityJoin } from '@/lib/deliveryQuantity';
 import type { ApiResponse } from '@/types';
 
 function checkClientCutoff(date: string, meal_type: string): string | null {
@@ -27,245 +28,119 @@ function checkClientCutoff(date: string, meal_type: string): string | null {
   return null;
 }
 
-export async function GET() {
+function validDay(value: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
+    && new Date(value).toISOString().slice(0, 10) === value && new Date(value).getUTCDay() !== 0;
+}
+
+export async function GET(req: NextRequest) {
   try {
     const session = await getSession();
-    if (!session) return NextResponse.json<ApiResponse>({ success: false, error: 'Unauthorized' }, { status: 401 });
-
+    if (!session) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    const dates = req.nextUrl.searchParams.getAll('date');
+    if (dates.length) {
+      if (dates.length > 62 || !dates.every(validDay)) {
+        return NextResponse.json({ success: false, error: 'Choose up to 62 service dates.' }, { status: 400 });
+      }
+      const result = await pool.query(
+        `SELECT days.day AS date, q.meal_type, COALESCE(dd.meal_qty_override, q.plan_qty) AS meal_qty
+         FROM unnest($2::date[]) days(day)
+         CROSS JOIN LATERAL (${planQuantities('days.day', '$1')}) q
+         LEFT JOIN daily_deliveries dd ON dd.client_id = $1 AND dd.date = days.day AND dd.meal_type = q.meal_type
+         WHERE dd.status IS NULL OR dd.status IN ('pending', 'assigned')`,
+        [session.id, dates]
+      );
+      return NextResponse.json({ success: true, data: result.rows });
+    }
     const [result, partialRes] = await Promise.all([
+      pool.query('SELECT * FROM skip_requests WHERE client_id = $1 ORDER BY date DESC, requested_at DESC', [session.id]),
       pool.query(
-        `SELECT * FROM skip_requests
-         WHERE client_id = $1
-         ORDER BY date DESC, requested_at DESC`,
-        [session.id]
-      ),
-      pool.query(
-        `SELECT dd.id, dd.date, dd.meal_type, dd.status, dd.meal_qty_override,
-                COALESCE(qty.plan_qty, 1)::int AS plan_qty
-         FROM daily_deliveries dd
-         LEFT JOIN LATERAL (
-           SELECT COALESCE(
-             SUM(
-               CASE dd.meal_type
-                 WHEN 'Breakfast' THEN s.breakfast_qty
-                 WHEN 'Lunch' THEN s.lunch_qty
-                 ELSE s.dinner_qty
-               END
-             ) FILTER (WHERE s.end_date >= dd.date),
-             (array_agg(
-               CASE dd.meal_type
-                 WHEN 'Breakfast' THEN s.breakfast_qty
-                 WHEN 'Lunch' THEN s.lunch_qty
-                 ELSE s.dinner_qty
-               END
-               ORDER BY s.created_at DESC, s.id DESC
-             ))[1]
-           ) AS plan_qty
-           FROM subscriptions s
-           WHERE s.client_id = dd.client_id
-             AND s.status = 'active'
-             AND s.start_date <= dd.date
-             AND (
-               (dd.meal_type = 'Breakfast' AND s.subscribe_breakfast = true) OR
-               (dd.meal_type = 'Lunch' AND s.subscribe_lunch = true) OR
-               (dd.meal_type = 'Dinner' AND s.subscribe_dinner = true)
-             )
-         ) qty ON true
-         WHERE dd.client_id = $1
-           AND dd.meal_qty_override IS NOT NULL
-           AND dd.meal_qty_override < COALESCE(qty.plan_qty, 1)
-           AND dd.status <> 'skipped'
-         ORDER BY dd.date DESC, dd.meal_type ASC`,
-        [session.id]
+        `SELECT id, date, meal_type, status, meal_qty_override,
+                meal_qty_override + client_skip_qty AS plan_qty
+         FROM daily_deliveries
+         WHERE client_id = $1 AND client_skip_qty > 0 AND meal_qty_override IS NOT NULL
+           AND status IN ('pending', 'assigned') AND date >= $2
+         ORDER BY date DESC, meal_type`,
+        [session.id, todayIST()]
       ),
     ]);
-
-    return NextResponse.json({
-      success: true,
-      data: result.rows,
-      partialSkips: partialRes.rows,
-    });
+    return NextResponse.json({ success: true, data: result.rows, partialSkips: partialRes.rows });
   } catch (err) {
     console.error('[client/skip-requests GET]', err);
-    return NextResponse.json<ApiResponse>({ success: false, error: 'Server error' }, { status: 500 });
+    return NextResponse.json({ success: false, error: 'Could not load skips.' }, { status: 500 });
   }
 }
 
 export async function POST(req: NextRequest) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+  const { date, meal_type, skip_qty, expected_qty } = await req.json();
+  if (!validDay(date) || !['Breakfast', 'Lunch', 'Dinner'].includes(meal_type)) {
+    return NextResponse.json({ success: false, error: 'Choose a valid meal and service date.' }, { status: 400 });
+  }
+  const cutoff = checkClientCutoff(date, meal_type);
+  if (cutoff) return NextResponse.json({ success: false, error: cutoff }, { status: 400 });
+
+  const db = await pool.connect();
+  const args = [session.id, date, meal_type];
   try {
-    const session = await getSession();
-    if (!session) return NextResponse.json<ApiResponse>({ success: false, error: 'Unauthorized' }, { status: 401 });
-
-    const { date, meal_type, skip_qty } = await req.json();
-
-    if (!date || !meal_type) {
-      return NextResponse.json<ApiResponse>({ success: false, error: 'date and meal_type are required' }, { status: 400 });
-    }
-    if (!['Breakfast', 'Lunch', 'Dinner'].includes(meal_type)) {
-      return NextResponse.json<ApiResponse>({ success: false, error: 'Invalid meal_type' }, { status: 400 });
-    }
-
-    const qtyCol = meal_type === 'Breakfast' ? 'breakfast_qty' : meal_type === 'Lunch' ? 'lunch_qty' : 'dinner_qty';
-
-    // Validate subscription range & box count
-    const subRes = await pool.query(
-      `SELECT start_date, end_date, ${qtyCol} AS meal_qty
-       FROM subscriptions
-       WHERE client_id = $1 AND status = 'active'
-         AND (
-           ($2 = 'Breakfast' AND subscribe_breakfast = true) OR
-           ($2 = 'Lunch' AND subscribe_lunch = true) OR
-           ($2 = 'Dinner' AND subscribe_dinner = true)
-         )
-       ORDER BY end_date DESC, created_at DESC, id DESC`,
-      [session.id, meal_type]
+    await db.query('BEGIN');
+    const fail = async (error: string, status = 409) => {
+      await db.query('ROLLBACK');
+      return NextResponse.json({ success: false, error }, { status });
+    };
+    // Create and lock the same row admin adjusts, even before the daily list has been opened.
+    await db.query(
+      `INSERT INTO daily_deliveries (id, client_id, date, meal_type, status, meal_choice, meal_choice_overridden_by_admin)
+       SELECT $4, $1, $2, $3, 'pending', COALESCE(c.meal_choice, 'default'), COALESCE(c.is_admin_override, false)
+       FROM (SELECT 1) seed
+       LEFT JOIN client_meal_selections c ON c.client_id = $1 AND c.date = $2 AND c.meal_type = $3
+       ON CONFLICT (client_id, date, meal_type) DO NOTHING`,
+      [...args, 'del_' + randomUUID()]
     );
-
-    if (subRes.rows.length === 0) {
-      return NextResponse.json<ApiResponse>(
-        { success: false, error: 'No active subscription found. You cannot skip meals without an active subscription.' },
-        { status: 400 }
-      );
-    }
-
-    const sub = subRes.rows[0];
-    const coveringSubs = subRes.rows.filter((s) => {
-      const sStart = typeof s.start_date === 'string' ? s.start_date.slice(0, 10) : new Date(s.start_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-      const sEnd = typeof s.end_date === 'string' ? s.end_date.slice(0, 10) : new Date(s.end_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-      return sStart <= date && sEnd >= date;
-    });
-    const planQty = coveringSubs.length > 0
-      ? coveringSubs.reduce((sum, s) => sum + (Number(s.meal_qty ?? 1) || 1), 0)
-      : (Number(sub.meal_qty ?? 1) || 1);
-
-    const requestedSkipQty = skip_qty !== undefined ? Number(skip_qty) : planQty;
-    if (!Number.isInteger(requestedSkipQty) || requestedSkipQty < 1 || requestedSkipQty > planQty) {
-      return NextResponse.json<ApiResponse>(
-        { success: false, error: `Choose between 1 and ${planQty} ${planQty === 1 ? 'box' : 'boxes'} to skip.` },
-        { status: 400 }
-      );
-    }
-    
-    // Calculate the extended end date based on skips
-    const skipCountsRes = await pool.query(
-      `SELECT COUNT(*) as count 
-       FROM skip_requests 
-       WHERE client_id = $1 AND meal_type = $2 AND status = 'approved'`,
-      [session.id, meal_type]
+    const { rows: [dd] } = await db.query(
+      `SELECT dd.id, dd.status, dd.client_skip_qty, qty.plan_qty,
+              COALESCE(dd.meal_qty_override, qty.plan_qty) AS scheduled
+       FROM daily_deliveries dd ${quantityJoin('$2', '$1')}
+       WHERE dd.client_id = $1 AND dd.date = $2 AND dd.meal_type = $3 FOR UPDATE OF dd`, args
     );
-    const skips = parseInt(skipCountsRes.rows[0].count, 10);
-    const baseEnd = new Date(sub.end_date);
-    const maxEnd = addServiceDays(baseEnd, skips);
-    
-    // Parse dates to check range
-    // Formatted dates as YYYY-MM-DD to avoid timezone shifting
-    const startStr = typeof sub.start_date === 'string' ? sub.start_date.slice(0, 10) : new Date(sub.start_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-    const endStr = maxEnd.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-    
-    if (date < startStr || date > endStr) {
-      return NextResponse.json<ApiResponse>(
-        { success: false, error: `Selected date falls outside your active subscription period (${startStr} to ${endStr})` },
-        { status: 400 }
-      );
+    if (!dd?.plan_qty) return await fail('No subscription covers this meal on this date.', 400);
+    if (!['pending', 'assigned'].includes(dd.status) || dd.client_skip_qty ||
+        (expected_qty !== undefined && expected_qty !== dd.scheduled)) {
+      return await fail('Your scheduled boxes changed. Check the updated quantity and try again.');
     }
-
-    const targetDate = new Date(date + 'T00:00:00');
-    if (targetDate.getDay() === 0) {
-      return NextResponse.json<ApiResponse>(
-        { success: false, error: 'Sundays are not service days.' },
-        { status: 400 }
-      );
-    }
-
-    const cutoffErr = checkClientCutoff(date, meal_type);
-    if (cutoffErr) {
-      return NextResponse.json<ApiResponse>({ success: false, error: cutoffErr }, { status: 400 });
-    }
-
-    // Check if a full skip request already exists
-    const existing = await pool.query(
-      `SELECT id, status FROM skip_requests
-       WHERE client_id = $1 AND date = $2 AND meal_type = $3`,
-      [session.id, date, meal_type]
+    const existing = await db.query(
+      `SELECT id FROM skip_requests WHERE client_id = $1 AND date = $2 AND meal_type = $3 AND status <> 'rejected'`, args
     );
-
-    if (existing.rows.length > 0) {
-      return NextResponse.json<ApiResponse>(
-        { success: false, error: `Skip already exists with status: ${existing.rows[0].status}` },
-        { status: 409 }
-      );
+    if (existing.rowCount) return await fail('This meal already has a skip request.');
+    const skip = skip_qty === undefined ? dd.scheduled : skip_qty;
+    if (!Number.isSafeInteger(skip) || skip < 1 || skip > dd.scheduled) {
+      return await fail(`Choose between 1 and ${dd.scheduled} boxes to skip.`, 400);
     }
-
-    // Partial box skip (e.g., 1 of 2 Dinners): updates daily delivery override directly without extending subscription
-    if (requestedSkipQty < planQty) {
-      const nextQty = planQty - requestedSkipQty;
-      const db = await pool.connect();
-      try {
-        await db.query('BEGIN');
-        const ddRes = await db.query(
-          `SELECT id, status, meal_qty_override
-           FROM daily_deliveries
-           WHERE client_id = $1 AND date = $2 AND meal_type = $3
-           FOR UPDATE`,
-          [session.id, date, meal_type]
+    const partial = skip < dd.scheduled;
+    const result = partial
+      ? await db.query(
+          `UPDATE daily_deliveries SET meal_qty_override = $1, client_skip_qty = $2 WHERE id = $3 RETURNING *`,
+          [dd.scheduled - skip, skip, dd.id]
+        )
+      : await db.query(
+          `INSERT INTO skip_requests (id, client_id, date, meal_type, status, requested_by)
+           VALUES ($4, $1, $2, $3, 'pending', $1)
+           ON CONFLICT (client_id, date, meal_type) DO UPDATE
+             SET status = 'pending', requested_at = NOW(), approved_at = NULL, approved_by = NULL,
+                 requested_by = $1, is_admin_initiated = false
+             WHERE skip_requests.status = 'rejected'
+           RETURNING *`, [...args, 'skip_' + randomUUID()]
         );
-        let updatedRow;
-        if (ddRes.rows.length > 0) {
-          const dd = ddRes.rows[0];
-          if (!['pending', 'assigned'].includes(dd.status)) {
-            await db.query('ROLLBACK');
-            return NextResponse.json<ApiResponse>(
-              { success: false, error: 'This delivery has already been completed or skipped.' },
-              { status: 409 }
-            );
-          }
-          const upd = await db.query(
-            `UPDATE daily_deliveries SET meal_qty_override = $1 WHERE id = $2 RETURNING *`,
-            [nextQty, dd.id]
-          );
-          updatedRow = upd.rows[0];
-        } else {
-          const selRes = await db.query(
-            `SELECT meal_choice, is_admin_override FROM client_meal_selections WHERE client_id = $1 AND date = $2 AND meal_type = $3`,
-            [session.id, date, meal_type]
-          );
-          const sel = selRes.rows[0];
-          const delId = `del_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-          const ins = await db.query(
-            `INSERT INTO daily_deliveries
-               (id, client_id, date, meal_type, status, meal_qty_override, meal_choice, meal_choice_overridden_by_admin)
-             VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7)
-             RETURNING *`,
-            [delId, session.id, date, meal_type, nextQty, sel?.meal_choice || 'default', Boolean(sel?.is_admin_override)]
-          );
-          updatedRow = ins.rows[0];
-        }
-        await db.query('COMMIT');
-        return NextResponse.json({
-          success: true,
-          partial: true,
-          data: { ...updatedRow, plan_qty: planQty, skipped_qty: requestedSkipQty },
-        });
-      } catch (e) {
-        await db.query('ROLLBACK');
-        throw e;
-      } finally {
-        db.release();
-      }
-    }
-
-    const id = `skip_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-    const result = await pool.query(
-      `INSERT INTO skip_requests (id, client_id, date, meal_type, status, requested_by)
-       VALUES ($1, $2, $3, $4, 'pending', $5)
-       RETURNING *`,
-      [id, session.id, date, meal_type, session.id]
-    );
-
-    return NextResponse.json({ success: true, partial: false, data: result.rows[0] }, { status: 201 });
+    if (!result.rowCount) return await fail('This meal already has a skip request.');
+    await db.query('COMMIT');
+    return NextResponse.json({ success: true, partial, data: result.rows[0] }, { status: partial ? 200 : 201 });
   } catch (err) {
+    await db.query('ROLLBACK');
     console.error('[client/skip-requests POST]', err);
-    return NextResponse.json<ApiResponse>({ success: false, error: 'Server error' }, { status: 500 });
+    return NextResponse.json({ success: false, error: 'Could not save this skip.' }, { status: 500 });
+  } finally {
+    db.release();
   }
 }
 
@@ -284,14 +159,14 @@ export async function DELETE(req: NextRequest) {
     try {
       await db.query('BEGIN');
       const ddRes = await db.query(
-        `SELECT id, date, meal_type, status, meal_qty_override
-         FROM daily_deliveries
-         WHERE id = $1 AND client_id = $2
-         FOR UPDATE`,
+        `SELECT dd.*, qty.plan_qty FROM daily_deliveries dd
+         ${quantityJoin('dd.date', 'dd.client_id')}
+         WHERE dd.id = $1 AND dd.client_id = $2
+         FOR UPDATE OF dd`,
         [deliveryId, session.id]
       );
       const dd = ddRes.rows[0];
-      if (!dd || dd.meal_qty_override == null) {
+      if (!dd?.client_skip_qty || !dd.plan_qty || dd.meal_qty_override == null) {
         await db.query('ROLLBACK');
         return NextResponse.json<ApiResponse>({ success: false, error: 'Partial skip not found' }, { status: 404 });
       }
@@ -305,7 +180,9 @@ export async function DELETE(req: NextRequest) {
         return NextResponse.json<ApiResponse>({ success: false, error: cutoffErr }, { status: 400 });
       }
 
-      await db.query(`UPDATE daily_deliveries SET meal_qty_override = NULL WHERE id = $1`, [deliveryId]);
+      const restored = dd.meal_qty_override + dd.client_skip_qty;
+      await db.query(`UPDATE daily_deliveries SET meal_qty_override = $2, client_skip_qty = 0 WHERE id = $1`,
+        [deliveryId, restored === dd.plan_qty ? null : restored]);
       await db.query('COMMIT');
       return NextResponse.json<ApiResponse>({ success: true });
     } catch (e) {

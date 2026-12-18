@@ -1,4 +1,4 @@
-import { quantityColumns, quantityJoin } from '@/lib/deliveryQuantity';
+import { deliveredBoxes, returnedBoxes, quantityColumns, quantityJoin } from '@/lib/deliveryQuantity';
 import { optimizeDeliveriesForToday } from '@/lib/routeOptimizer';
 import { NextRequest, NextResponse } from 'next/server';
 import pool from '@/lib/db';
@@ -47,7 +47,7 @@ export async function GET(req: NextRequest) {
         [weekday]
       ),
       pool.query(
-        `SELECT dd.id, dd.client_id, dd.date, dd.meal_type, dd.box_return_status, dd.delivery_person_id,
+        `SELECT ${deliveredBoxes} AS boxes, ${returnedBoxes} AS collected, ${deliveredBoxes} - ${returnedBoxes} AS outstanding, dd.id, dd.client_id, dd.date, dd.meal_type, dd.box_return_status, dd.delivery_person_id,
                 u.name AS client_name, u.phone_number, u.location, u.gmap_link
          FROM daily_deliveries dd
          JOIN users u ON u.id = dd.client_id

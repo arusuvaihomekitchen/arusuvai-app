@@ -15,7 +15,7 @@ interface PartialSkipRow {
   meal_qty_override: number;
   plan_qty: number;
 }
-import { formatDate, addServiceDays } from '@/lib/dateUtils';
+import { addServiceDays } from '@/lib/dateUtils';
 import { useTranslation } from '@/i18n';
 
 type MealType = 'Breakfast' | 'Lunch' | 'Dinner';
@@ -55,14 +55,16 @@ const WEEKDAYS = {
 
 export default function SkipMealPage() {
   const { t, locale } = useTranslation();
+  const [subscriptionState, setSubscriptionState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [sub, setSub] = useState<any | null>(null);
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
   const [selectedMeals, setSelectedMeals] = useState<MealType[]>([]);
-  const [skipQtyByMeal, setSkipQtyByMeal] = useState<Record<MealType, number>>({
-    Breakfast: 1,
-    Lunch: 1,
-    Dinner: 1,
-  });
+  const [multiple, setMultiple] = useState(false);
+  const [amounts, setAmounts] = useState<Record<string, number>>({});
+  const [schedule, setSchedule] = useState<Record<string, number>>({});
+  const [refresh, setRefresh] = useState(0);
+  const [scheduleError, setScheduleError] = useState('');
+  const [checking, setChecking] = useState(false);
   const [requests, setRequests] = useState<SkipRequest[]>([]);
   const [partialSkips, setPartialSkips] = useState<PartialSkipRow[]>([]);
   const [restoringId, setRestoringId] = useState<string | null>(null);
@@ -78,7 +80,7 @@ export default function SkipMealPage() {
   // Define date limits derived from subscription
   const minDateStr = sub && sub.start_date.slice(0, 10) > todayStr() ? sub.start_date.slice(0, 10) : todayStr();
   const skipsCount = requests.filter(r => r.status === 'approved').length;
-  const maxDateStr = sub ? addServiceDays(sub.end_date, skipsCount).toISOString().slice(0, 10) : '';
+  const maxDateStr = sub ? addServiceDays(sub.calendar_end || sub.end_date, skipsCount).toISOString().slice(0, 10) : '';
 
   const loadSkipData = () => {
     fetch('/api/client/skip-requests', { cache: 'no-store' })
@@ -86,7 +88,8 @@ export default function SkipMealPage() {
       .then((d) => {
         setRequests(d.data ?? []);
         setPartialSkips(d.partialSkips ?? []);
-      });
+        if (!d.success) setError('Could not load your skip history. Please refresh.');
+      }).catch(() => setError('Could not load your skip history. Please refresh.'));
   };
 
   useEffect(() => {
@@ -95,6 +98,8 @@ export default function SkipMealPage() {
     fetch('/api/client/subscription')
       .then((r) => r.json())
       .then((d) => {
+        if (!d.success) throw new Error('Subscription unavailable');
+        setSubscriptionState('ready');
         setSub(d.data);
         if (d.data) {
           const today = todayStr();
@@ -117,31 +122,52 @@ export default function SkipMealPage() {
           setCurrentYear(defaultYr);
           setCurrentMonth(defaultMon - 1);
         }
-      });
+      }).catch(() => setSubscriptionState('failed'));
   }, []);
 
-  const getPlanQty = (m: MealType) => {
-    if (!sub) return 1;
-    const raw = m === 'Breakfast' ? sub.breakfast_qty : m === 'Lunch' ? sub.lunch_qty : sub.dinner_qty;
-    return Math.max(1, Number(raw ?? 1) || 1);
-  };
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams();
+    selectedDates.forEach(date => params.append('date', date));
+    setSchedule({});
+    setScheduleError('');
+    setChecking(selectedDates.length > 0);
+    if (!selectedDates.length) return;
+    fetch('/api/client/skip-requests?' + params, { signal: controller.signal, cache: 'no-store' })
+      .then(r => r.json())
+      .then(result => {
+        if (controller.signal.aborted) return;
+        if (!result.success) throw new Error(result.error);
+        const next: Record<string, number> = {};
+        for (const row of result.data) next[row.date + row.meal_type] = row.meal_qty;
+        setSchedule(next);
+      }).catch(() => {
+        if (!controller.signal.aborted) setScheduleError('Could not load scheduled boxes.');
+      }).finally(() => { if (!controller.signal.aborted) setChecking(false); });
+    return () => controller.abort();
+  }, [selectedDates, refresh]);
 
-  const toggleMeal = (m: MealType) => {
-    setSelectedMeals((prev) => {
-      if (prev.includes(m)) {
-        return prev.filter((x) => x !== m);
-      } else {
-        setSkipQtyByMeal((q) => ({ ...q, [m]: 1 }));
-        return [...prev, m];
-      }
-    });
+  const toggleMeal = (meal: MealType) => {
+    setError('');
+    setSelectedMeals(prev => prev.includes(meal) ? prev.filter(m => m !== meal) : [...prev, meal]);
   };
 
   const toggleDate = (dStr: string) => {
     setError('');
+    setSuccessMsg('');
+    setAmounts({});
+    setSelectedMeals([]);
+    if (!multiple) {
+      setSelectedDates([dStr]);
+      return;
+    }
     const targetDate = new Date(dStr + 'T12:00:00');
     if (targetDate.getDay() === 0) {
       setError(t('skip.sundayError'));
+      return;
+    }
+    if (selectedDates.length >= 62 && !selectedDates.includes(dStr)) {
+      setError('Choose up to 62 dates at once.');
       return;
     }
     setSelectedDates((prev) => {
@@ -244,6 +270,7 @@ export default function SkipMealPage() {
 
   function handleRequestClick() {
     setError('');
+    setSuccessMsg('');
     if (selectedDates.length === 0) {
       setError(t('skip.noDates'));
       return;
@@ -251,30 +278,6 @@ export default function SkipMealPage() {
     if (selectedMeals.length === 0) {
       setError(t('skip.selectMeal'));
       return;
-    }
-
-    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-    const now = new Date();
-    const istTimeStr = now.toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour12: false });
-    const [hour, minute] = istTimeStr.split(':').map(Number);
-    const timeInMinutes = hour * 60 + minute;
-
-    // Check same-day cutoff times
-    if (selectedDates.includes(today)) {
-      for (const m of selectedMeals) {
-        if (m === 'Breakfast' && timeInMinutes >= 6 * 60) {
-          setError(t('skip.cutoff.breakfast'));
-          return;
-        }
-        if (m === 'Lunch' && timeInMinutes >= 8 * 60) {
-          setError(t('skip.cutoff.lunch'));
-          return;
-        }
-        if (m === 'Dinner' && timeInMinutes >= 15 * 60) {
-          setError(t('skip.cutoff.dinner'));
-          return;
-        }
-      }
     }
 
     if (requestsToSubmit.length === 0) {
@@ -289,47 +292,30 @@ export default function SkipMealPage() {
     setLoading(true);
     setError('');
     try {
-      const promises = requestsToSubmit.map(({ date: d, meal: m }) =>
-        fetch('/api/client/skip-requests', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            date: d,
-            meal_type: m,
-            skip_qty: Math.min(getPlanQty(m), skipQtyByMeal[m] || 1),
-          }),
-        })
-      );
-      const responses = await Promise.all(promises);
-      let fullSuccessCount = 0;
-      let partialSuccessCount = 0;
-      let lastError = '';
-
-      for (const res of responses) {
-        const data = await res.json();
-        if (data.success) {
-          if (data.partial) partialSuccessCount++;
-          else fullSuccessCount++;
-        } else {
-          lastError = data.error ?? t('skip.failed');
+      const results = await Promise.all(requestsToSubmit.map(async ({ date, meal, skip, qty }) => {
+        const label = formatDateLabel(date) + ' · ' + getLocalizedMealName(meal);
+        try {
+          const res = await fetch('/api/client/skip-requests', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ date, meal_type: meal, skip_qty: skip, expected_qty: qty }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.success) return { date, meal, error: label + ' — ' + (data.error || t('skip.failed')) };
+          return { date, meal, message: label + (data.partial ? ` — delivering ${qty - skip} of ${qty}` : ' — awaiting approval') };
+        } catch {
+          return { date, meal, error: label + ' — could not confirm. Check your history and retry.' };
         }
-      }
-
-      const totalSuccess = fullSuccessCount + partialSuccessCount;
-      if (totalSuccess > 0) {
-        setShowConfirm(false);
-        setSuccessMsg(
-          partialSuccessCount > 0 && fullSuccessCount === 0
-            ? `Updated box count for ${partialSuccessCount} meal${partialSuccessCount > 1 ? 's' : ''}.`
-            : t('skip.success_multi', { count: totalSuccess })
-        );
-        loadSkipData();
-        setSelectedDates([]);
-        setSelectedMeals([]);
-      } else {
-        setError(lastError || t('skip.failed'));
-        setShowConfirm(false);
-      }
+      }));
+      const failures = results.filter(r => r.error);
+      setError(failures.map(r => r.error).join('\n'));
+      setSuccessMsg(results.flatMap(r => r.message || []).join('\n'));
+      setShowConfirm(false);
+      setSelectedDates([...new Set(failures.map(r => r.date))]);
+      setSelectedMeals([...new Set(failures.map(r => r.meal))]);
+      setAmounts(Object.fromEntries(requestsToSubmit.filter(item =>
+        failures.some(f => f.date === item.date && f.meal === item.meal)
+      ).map(item => [item.key, item.skip])));
+      loadSkipData();
     } finally {
       setLoading(false);
     }
@@ -337,6 +323,7 @@ export default function SkipMealPage() {
 
   async function restorePartialSkip(deliveryId: string) {
     setRestoringId(deliveryId);
+    setSuccessMsg('');
     setError('');
     try {
       const res = await fetch(`/api/client/skip-requests?delivery_id=${encodeURIComponent(deliveryId)}`, {
@@ -344,11 +331,14 @@ export default function SkipMealPage() {
       });
       const json = await res.json();
       if (json.success) {
-        setSuccessMsg('Restored full regular box count.');
+        setSuccessMsg('Your skipped boxes have been restored.');
+        setRefresh(v => v + 1);
         loadSkipData();
       } else {
         setError(json.error || 'Could not restore box count.');
       }
+    } catch {
+      setError('Could not restore your boxes. Please retry.');
     } finally {
       setRestoringId(null);
     }
@@ -356,7 +346,7 @@ export default function SkipMealPage() {
 
   const getExistingSkip = (dStr: string, meal: MealType) => {
     return requests.find(
-      (r) => r.date.slice(0, 10) === dStr && r.meal_type === meal
+      (r) => r.status !== 'rejected' && r.date.slice(0, 10) === dStr && r.meal_type === meal
     );
   };
 
@@ -366,20 +356,15 @@ export default function SkipMealPage() {
     );
   };
 
-  const requestsToSubmit: { date: string; meal: MealType }[] = [];
-  for (const d of selectedDates) {
-    for (const m of selectedMeals) {
-      const fullExists = requests.some(
-        (r) => r.date.slice(0, 10) === d && r.meal_type === m
-      );
-      if (!fullExists) {
-        requestsToSubmit.push({ date: d, meal: m });
-      }
-    }
-  }
+  const requestsToSubmit = selectedDates.flatMap(date => selectedMeals.flatMap(meal => {
+    const key = date + meal;
+    const qty = schedule[key];
+    if (!qty || getExistingSkip(date, meal) || getExistingPartial(date, meal)) return [];
+    return [{ date, meal, key, qty, skip: Math.min(qty, amounts[key] || 1) }];
+  }));
 
   const status = sub ? sub.status : 'expired';
-  const isExpired = status === 'expired';
+  const isExpired = !sub || status === 'expired';
 
   const todayVal = todayStr();
   const tomorrowVal = tomorrowStr();
@@ -405,11 +390,13 @@ export default function SkipMealPage() {
           fontSize: 13, fontWeight: 600, color: '#2C5E2E',
           display: 'flex', alignItems: 'center', gap: 8,
         }}>
-          ✓ {successMsg}
+          <span role="status" style={{ whiteSpace: 'pre-line' }}>✓ {successMsg}</span>
         </div>
       )}
 
-      {isExpired ? (
+      {subscriptionState === 'loading' ? <p role="status">Loading your plan…</p>
+        : subscriptionState === 'failed' ? <div role="alert">Could not load your plan. <button onClick={() => window.location.reload()}>Retry</button></div>
+        : isExpired ? (
         <div style={{
           background: '#FEF2F2', border: '1.5px solid #FECACA',
           borderRadius: 20, padding: 20, marginBottom: 16, textAlign: 'center',
@@ -423,10 +410,18 @@ export default function SkipMealPage() {
           </div>
         </div>
       ) : (
-        <>
+        <div className="skip-grid">
           {/* Step 1: Date */}
           <div style={sectionCard}>
             <label style={sectionLabel}>{t('skip.step1')}</label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 42, fontSize: 14 }}>
+              <input type="checkbox" checked={multiple} onChange={e => {
+                setMultiple(e.target.checked);
+                setSelectedDates(e.target.checked ? [] : selectedDates.slice(0, 1));
+                setSelectedMeals([]);
+                setAmounts({});
+              }} /> Select multiple dates
+            </label>
             {(showTodayBtn || showTomorrowBtn) && (
               <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
                 {showTodayBtn && (
@@ -510,7 +505,7 @@ export default function SkipMealPage() {
               </div>
 
               {/* Weekdays Row */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 6, textAlign: 'center', marginBottom: 8 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 6, textAlign: 'center', marginBottom: 8 }}>
                 {WEEKDAYS[locale as 'en' | 'ta'].map((day, idx) => (
                   <div key={idx} style={{ fontSize: 11, fontWeight: 700, color: idx === 6 ? 'var(--color-error)' : 'var(--color-text-muted)' }}>
                     {day}
@@ -519,7 +514,7 @@ export default function SkipMealPage() {
               </div>
 
               {/* Days Grid */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 6 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 6 }}>
                 {getDaysInMonth(currentYear, currentMonth).map((day, idx) => {
                   const cellDateStr = toKolkataDateStr(day.date);
                   const isSunday = day.date.getDay() === 0;
@@ -533,7 +528,7 @@ export default function SkipMealPage() {
                   const hasPending = skipsForDate.some((r) => r.status === 'pending');
 
                   let cellStyle: React.CSSProperties = {
-                    aspectRatio: '1',
+                    minWidth: 0, padding: 0, aspectRatio: '1',
                     borderRadius: 12,
                     display: 'flex',
                     flexDirection: 'column',
@@ -591,7 +586,7 @@ export default function SkipMealPage() {
                     <button
                       key={idx}
                       type="button"
-                      disabled={!isValid}
+                      disabled={!isValid} aria-label={formatDateLabel(cellDateStr)} aria-pressed={isSelected}
                       onClick={() => toggleDate(cellDateStr)}
                       style={cellStyle}
                     >
@@ -637,7 +632,7 @@ export default function SkipMealPage() {
                       <span>{formatDateLabel(dStr)}</span>
                       <button
                         type="button"
-                        onClick={() => toggleDate(dStr)}
+                        aria-label={`Remove ${formatDateLabel(dStr)}`} onClick={() => setSelectedDates(prev => prev.filter(d => d !== dStr))}
                         style={{
                           background: 'none',
                           border: 'none',
@@ -657,19 +652,25 @@ export default function SkipMealPage() {
             )}
           </div>
 
+          <div>
           {/* Step 2: Meal */}
           <div style={sectionCard}>
             <label style={sectionLabel}>{t('skip.step2')}</label>
-            <div style={{ display: 'flex', gap: 8 }}>
-              {([['Breakfast', '☕', sub?.subscribe_breakfast === true], ['Lunch', '🍱', sub?.subscribe_lunch !== false], ['Dinner', '🌙', sub?.subscribe_dinner !== false]] as [MealType, string, boolean][])
-                .filter(([,, active]) => active)
+            {checking && <p role="status">Checking scheduled meals…</p>}
+            {scheduleError && <p role="alert">{scheduleError} <button onClick={() => setRefresh(v => v + 1)}>Retry</button></p>}
+            {!checking && !scheduleError && !Object.keys(schedule).length && (
+              <p>{selectedDates.length ? 'No available meals on these dates.' : 'Select a date to see scheduled meals.'}</p>
+            )}
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {([['Breakfast', '☕'], ['Lunch', '🍱'], ['Dinner', '🌙']] as [MealType, string][])
+                .filter(([meal]) => selectedDates.some(date => schedule[date + meal]))
                 .map(([m, icon]) => {
                   const isSel = selectedMeals.includes(m);
-                  const planQty = getPlanQty(m);
+                  const planQty = selectedDates.length === 1 ? schedule[selectedDates[0] + m] : 0;
                   return (
                     <button
                       key={m}
-                      onClick={() => toggleMeal(m)}
+                      aria-pressed={isSel} onClick={() => toggleMeal(m)}
                       style={{
                         flex: 1, padding: '14px 8px',
                         background: isSel ? 'var(--color-primary)' : 'var(--color-bg)',
@@ -696,61 +697,21 @@ export default function SkipMealPage() {
                 })}
             </div>
 
-            {/* Box count picker when a selected meal has multiple boxes */}
-            {selectedMeals.some((m) => getPlanQty(m) > 1) && (
-              <div style={{
-                marginTop: 12,
-                padding: 12,
-                borderRadius: 12,
-                background: '#F6FAF5',
-                border: '1px solid #D5E5D5',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 10,
-              }}>
-                <div style={{ fontSize: 11.5, fontWeight: 800, color: '#1E4020', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                  How many boxes to skip?
+            {requestsToSubmit.map(({date, meal, key, qty, skip}) => (
+              <div className="skip-count" key={key}>
+                <div>
+                  <b>{getLocalizedMealName(meal)} · {formatDateLabel(date)}</b>
+                  <div>{qty === skip ? 'Full skip · requires approval' : `Deliver ${qty - skip} of ${qty} boxes`}</div>
                 </div>
-                {selectedMeals
-                  .filter((m) => getPlanQty(m) > 1)
-                  .map((m) => {
-                    const planQty = getPlanQty(m);
-                    const skipQty = Math.min(planQty, skipQtyByMeal[m] || 1);
-                    const deliverQty = planQty - skipQty;
-                    return (
-                      <div key={m} style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 10,
-                        flexWrap: 'wrap',
-                        background: 'white',
-                        borderRadius: 10,
-                        padding: '8px 10px',
-                        border: '1px solid #E5E7EB',
-                      }}>
-                        <div>
-                          <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text)' }}>
-                            {getLocalizedMealName(m)} ({planQty} boxes)
-                          </div>
-                          <div style={{ fontSize: 11, fontWeight: 600, color: deliverQty > 0 ? '#166534' : '#B45309' }}>
-                            {deliverQty > 0
-                              ? `Deliver ${deliverQty} ${deliverQty === 1 ? 'box' : 'boxes'} (this date only)`
-                              : 'Full skip (adds 1 service day after approval)'}
-                          </div>
-                        </div>
-                        <QuantityStepper
-                          ariaLabel={`${m} boxes to skip`}
-                          value={skipQty}
-                          min={1}
-                          max={planQty}
-                          onChange={(v) => setSkipQtyByMeal((q) => ({ ...q, [m]: v }))}
-                        />
-                      </div>
-                    );
-                  })}
+                {qty > 1 && <label>Boxes to skip
+                  <QuantityStepper ariaLabel={`${meal} boxes to skip on ${date}`} value={skip} min={1} max={qty}
+                    onChange={value => setAmounts(prev => ({ ...prev, [key]: value }))} />
+                </label>}
               </div>
-            )}
+            ))}
+            {!checking && selectedDates.flatMap(date => selectedMeals.map(meal =>
+              !schedule[date + meal] && <p key={date + meal}>{meal} unavailable on {formatDateLabel(date)}</p>
+            ))}
           </div>
 
           {/* Error */}
@@ -760,7 +721,7 @@ export default function SkipMealPage() {
               borderRadius: 12, padding: '10px 14px', marginBottom: 12,
               fontSize: 13, fontWeight: 600, color: '#DC2626',
             }}>
-              ⚠ {error}
+              <span role="alert" style={{ whiteSpace: 'pre-line' }}>⚠ {error}</span>
             </div>
           )}
 
@@ -793,7 +754,7 @@ export default function SkipMealPage() {
                     borderRadius: 12, padding: '10px 14px', marginBottom: 12,
                     fontSize: 12.5, fontWeight: 700, color: '#92400E',
                   }}>
-                    ℹ️ {getLocalizedMealName(m)} on {formatDateLabel(d)} currently delivers {partial.meal_qty_override} of {partial.plan_qty} boxes ({skippedCount} skipped). Submitting again updates it.
+                    ℹ️ {getLocalizedMealName(m)} on {formatDateLabel(d)} currently delivers {partial.meal_qty_override} of {partial.plan_qty} boxes ({skippedCount} skipped). Restore it below before changing the count.
                   </div>
                 );
               }
@@ -810,7 +771,8 @@ export default function SkipMealPage() {
               {t('skip.requestBtn')} ({requestsToSubmit.length}) →
             </Button>
           )}
-        </>
+          </div>
+        </div>
       )}
 
       {/* Partial box skips */}
@@ -908,34 +870,24 @@ export default function SkipMealPage() {
       )}
 
       {/* Confirm Modal */}
-      <Modal open={showConfirm} onClose={() => setShowConfirm(false)}>
+      <Modal open={showConfirm} onClose={() => !loading && setShowConfirm(false)}>
         <div style={{ textAlign: 'center', marginBottom: 20 }}>
           <div style={{ fontSize: 44, marginBottom: 10 }}>⏭</div>
           <h3 style={{ fontSize: 19, fontWeight: 800, color: 'var(--color-text)', margin: '0 0 8px' }}>
             {t('skip.confirmTitle')}
           </h3>
-          <p style={{ fontSize: 13, color: 'var(--color-text-muted)', lineHeight: 1.6, marginBottom: 12 }}>
-            Are you sure you want to skip the selected meals for:
-          </p>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, margin: '10px 0', alignItems: 'center', maxHeight: 150, overflowY: 'auto' }}>
-            {selectedDates.map(d => (
-              <div key={d} style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-primary)' }}>
-                • {formatDateLabel(d)}: {selectedMeals.map((m) => {
-                  const planQty = getPlanQty(m);
-                  const skipQty = Math.min(planQty, skipQtyByMeal[m] || 1);
-                  return planQty > 1
-                    ? `${getLocalizedMealName(m)} (${skipQty} of ${planQty} boxes)`
-                    : getLocalizedMealName(m);
-                }).join(', ')}
+          <div style={{ maxHeight: '43vh', overflowY: 'auto' }}>
+            {requestsToSubmit.map(({ date, meal, key, qty, skip }) => (
+              <div key={key} style={{ marginTop: 12, fontSize: 14 }}>
+                <b>{formatDateLabel(date)} · {getLocalizedMealName(meal)}</b>
+                <p>{skip === qty ? `Request approval to skip all ${qty} ${qty === 1 ? 'box' : 'boxes'}.`
+                  : `Deliver ${qty - skip} of ${qty} boxes. Takes effect immediately for this date only.`}</p>
               </div>
             ))}
           </div>
-          <p style={{ fontSize: 12, color: 'var(--color-text-light)', marginTop: 6 }}>
-            {t('skip.confirmSubtitle')}
-          </p>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <Button variant="ghost" fullWidth onClick={() => setShowConfirm(false)}>{t('common.cancel')}</Button>
+          <Button variant="ghost" fullWidth disabled={loading} onClick={() => setShowConfirm(false)}>{t('common.cancel')}</Button>
           <Button variant="primary" fullWidth loading={loading} onClick={submitSkip}>{t('skip.confirmBtn')}</Button>
         </div>
       </Modal>

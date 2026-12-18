@@ -18,6 +18,7 @@ type TodayRow = DailyDelivery & {
   selected_meal_label?: string;
   meal_qty: number;
   plan_qty: number;
+  returned_qty?: number | null;
   meal_qty_override: number | null;
 };
 import { swrFetch, refreshCache, invalidateCache } from '@/lib/clientCache';
@@ -42,6 +43,8 @@ export default function AdminTodayPage() {
   const [date, setDate] = useState(dateStr(new Date()));
   const [deliveries, setDeliveries] = useState<TodayRow[]>([]);
   const [loading, setLoading] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
+  const [bulkMessage, setBulkMessage] = useState('');
   const [mealTab, setMealTab] = useState<MealTab>('Lunch');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [deliveryPersons, setDeliveryPersons] = useState<{ id: string; name: string }[]>([]);
@@ -88,51 +91,63 @@ export default function AdminTodayPage() {
   async function skipAll() {
     if (!confirm('Are you sure you want to skip all active deliveries for ' + mealTab + ' on this date? (e.g. for a holiday)')) return;
     setSkippingAll(true);
-    await fetch('/api/admin/skip-all', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ date, meal_type: mealTab }),
-    });
-    refreshDeliveries({ skipChanged: true });
-    setSkippingAll(false);
+    setBulkMessage('');
+    try {
+      const response = await fetch('/api/admin/skip-all', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date, meal_type: mealTab }),
+      });
+      const json = await response.json();
+      if (!response.ok || !json.success) throw new Error();
+      setBulkMessage(`${mealTab} · ${date} · ${json.data.skippedCount} deliveries skipped.`);
+      refreshDeliveries({ skipChanged: true });
+    } catch {
+      setBulkMessage('Could not confirm the holiday skip. Refresh the list and try again.');
+    } finally {
+      setSkippingAll(false);
+    }
   }
 
   async function confirmBulkSkip() {
     if (selected.size === 0) return;
     setSkippingSelected(true);
-    const response = await fetch('/api/admin/skip-selected', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ delivery_ids: Array.from(selected), date, meal_type: mealTab }),
-    });
-    const json = await response.json();
-    setShowSkipSelectedModal(false);
-    if (json.success) {
+    try {
+      const response = await fetch('/api/admin/skip-selected', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ delivery_ids: Array.from(selected), date, meal_type: mealTab }),
+      });
+      const json = await response.json();
+      if (!response.ok || !json.success) throw new Error();
       const summary = json.data;
-      alert(`Bulk skip complete: ${summary.skipped} skipped, ${summary.alreadySkipped} already skipped, ${summary.unavailable} unavailable.`);
-    } else {
-      alert(json.error || 'Bulk skip failed');
+      setBulkMessage(`${summary.skipped} skipped · ${summary.alreadySkipped} already skipped · ${summary.unavailable + summary.notFound} unavailable`);
+      setSelected(new Set());
+      refreshDeliveries({ skipChanged: true });
+    } catch {
+      setBulkMessage('Could not confirm the selected skips. Refresh and try again.');
+    } finally {
+      setShowSkipSelectedModal(false);
+      setSkippingSelected(false);
     }
-    setSelected(new Set());
-    refreshDeliveries({ skipChanged: true });
-    setSkippingSelected(false);
   }
 
   async function approveSkip(skipId: string) {
-    await fetch(`/api/admin/skip-requests/${skipId}`, {
+    const res = await fetch(`/api/admin/skip-requests/${skipId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: 'approved' }),
-    });
+    }).catch(() => null);
+    if (!res?.ok) alert('Could not approve this skip. Check the latest delivery status.');
     refreshDeliveries({ skipChanged: true });
   }
 
   async function rejectSkip(skipId: string) {
-    await fetch(`/api/admin/skip-requests/${skipId}`, {
+    const res = await fetch(`/api/admin/skip-requests/${skipId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: 'rejected' }),
-    });
+    }).catch(() => null);
+    if (!res?.ok) alert('Could not reject this skip. Please retry.');
     refreshDeliveries();
   }
 
@@ -197,7 +212,8 @@ export default function AdminTodayPage() {
 
   const toDeliver = filtered.filter((d) => ['pending', 'assigned'].includes(d.status));
   const completedRows = filtered.filter((d) => ['delivered', 'not_available', 'skipped'].includes(d.status));
-  const unreturnedBoxes = filtered.filter((d) => d.box_return_status === 'not_returned');
+  const unreturnedBoxes = filtered.filter(d => d.status === 'delivered' && d.box_return_status === 'not_returned')
+    .reduce((sum, d) => sum + d.meal_qty - (d.returned_qty ?? 0), 0);
   
   let displayCompletedRows = completedRows;
   if (listFilter === 'delivered') displayCompletedRows = completedRows.filter(d => d.status === 'delivered');
@@ -243,7 +259,8 @@ export default function AdminTodayPage() {
   const toggleSelect = (id: string) => {
     setSelected((prev) => {
       const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
   };
@@ -252,7 +269,7 @@ export default function AdminTodayPage() {
     <div style={{ animation: 'fadeIn 0.3s ease' }}>
 
       {/* Date picker inline */}
-      <div style={{
+      <div className="today-date" style={{
         background: 'white', border: '1px solid var(--color-border)',
         borderRadius: 16, padding: '14px 20px',
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
@@ -288,8 +305,11 @@ export default function AdminTodayPage() {
         <button onClick={() => navDate(1)} style={navBtnStyle}>›</button>
       </div>
 
-      {/* Summary filters */}
-      <div style={{ display: 'flex', gap: 12, marginBottom: 16, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+      <button className="filter-toggle" type="button" aria-expanded={showFilters} aria-controls="today-filters" onClick={() => setShowFilters(v => !v)}>
+        Filters &amp; actions {[listFilter, filterPerson, dietFilter].filter(v => v !== 'all').length > 0 && '· Active'} {showFilters ? '▴' : '▾'}
+      </button>
+      {bulkMessage && <p role="status" className="bulk-message">{bulkMessage}</p>}
+      <div id="today-filters" className={showFilters ? 'expanded' : ''} style={{ display: 'flex', gap: 12, marginBottom: 16, alignItems: 'flex-start', flexWrap: 'wrap' }}>
         <div style={{ width: 220, flexShrink: 0, zIndex: 10 }}>
           <CustomDropdown 
             label="Filter List"
@@ -302,7 +322,7 @@ export default function AdminTodayPage() {
               { id: 'delivered', name: `Delivered (${completedRows.filter((d) => d.status === 'delivered').length})` },
               { id: 'skipped', name: `Skipped (${completedRows.filter((d) => d.status === 'skipped').length})` },
               ...(pendingSkips > 0 ? [{ id: 'pending_skips', name: `Pending Skips (${pendingSkips})` }] : []),
-              ...(unreturnedBoxes.length > 0 ? [{ id: 'unreturned_boxes', name: `Unreturned Boxes (${unreturnedBoxes.length})` }] : [])
+              ...(unreturnedBoxes > 0 ? [{ id: 'unreturned_boxes', name: `Unreturned Boxes (${unreturnedBoxes})` }] : [])
             ]}
           />
         </div>
@@ -401,7 +421,7 @@ export default function AdminTodayPage() {
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search Today's List by client name, phone, area, pincode, or rider..."
+          aria-label="Search Today's List by name, phone, area, pincode or rider" placeholder="Search Today's List"
           style={{
             flex: 1,
             border: 'none',
@@ -444,7 +464,7 @@ export default function AdminTodayPage() {
         )}
       </div>
 
-      {unreturnedBoxes.length > 0 && (
+      {unreturnedBoxes > 0 && (
         <div style={{
           background: '#FEF2F2',
           border: '1px solid #FECACA',
@@ -458,7 +478,7 @@ export default function AdminTodayPage() {
           flexWrap: 'wrap',
         }}>
           <span style={{ fontSize: 12.5, fontWeight: 700, color: '#991B1B' }}>
-            📦 {unreturnedBoxes.length} unreturned food {unreturnedBoxes.length === 1 ? 'box' : 'boxes'} in {mealTab}
+            📦 {unreturnedBoxes} unreturned food {unreturnedBoxes === 1 ? 'box' : 'boxes'} in {mealTab}
           </span>
           <button
             type="button"
@@ -827,14 +847,16 @@ function DeliveryRow({
       borderRadius: 14, padding: '13px 16px', marginBottom: 8,
     }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+        <label className="delivery-check">
         <input
           type="checkbox"
+          aria-label={`Select ${d.client_name}`}
           checked={selected}
           onChange={onToggle}
-          className="touch-target"
           style={{ marginTop: 4, accentColor: 'var(--color-primary)', cursor: 'pointer' }}
         />
-        <div style={{ flex: 1 }}>
+        </label>
+        <div style={{ flex: 1, minWidth: 0 }}>
           <div className="mobile-stack" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
             <div className="mobile-stack" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 14, fontWeight: 800, color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -992,7 +1014,8 @@ function CompletedRow({
         )}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-        {!isSkipped && onUpdateBoxReturn && (
+        {d.status === 'delivered' && d.meal_qty > 1 && <span>{d.returned_qty ?? (boxStatus === 'returned' ? d.meal_qty : 0)} of {d.meal_qty} returned</span>}
+        {d.status === 'delivered' && onUpdateBoxReturn && (
           <select
             aria-label={`Box return status for ${d.client_name}`}
             value={boxStatus}

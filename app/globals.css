@@ -20,7 +20,7 @@
   /* Text */
   --color-text:           #1C2B1C;
   --color-text-muted:     #5C6E5C;
-  --color-text-light:     #8FA48F;
+  --color-text-light:     #596F5B;
 
   /* Status */
   --color-success:        #22C55E;
@@ -248,4 +248,76 @@ input, button, select, textarea {
   .mobile-table-secondary-info {
     flex: 0 0 auto !important;
   }
+}
+
+/* Scheduling and return controls */
+.skip-grid > *, .rider-grid > * { min-width: 0; }
+.skip-count, .price-review, .bulk-message {
+  background: #f2f8f1;
+  color: #25472e;
+  padding: 12px;
+  border: 1px solid #d3e5d3;
+  border-radius: 12px;
+  margin: 12px 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.skip-count, .box-count, .skip-count label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.box-count { font-size: 13px; gap: 6px; }
+.box-count > button, .filter-toggle {
+  background: white;
+  color: var(--color-primary);
+  border: 1px solid #baccb9;
+  border-radius: 9px;
+  min-height: 38px;
+  padding: 6px 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.filter-toggle { display: none; }
+.delivery-check { display: grid; place-items: center; width: 40px; height: 44px; margin: -7px -8px; cursor: pointer; flex-shrink: 0; }
+.delivery-check input { width: 21px; height: 21px; }
+.rider-grid { flex: 1; width: 100%; margin: 0 auto; max-width: 640px; padding: 16px; }
+.rider-grid a, .mobile-nav-sticky button { min-height: 40px; display: inline-flex; align-items: center; }
+.rider-grid section, .admin-content { overflow-wrap: anywhere; }
+@media (min-width: 850px) {
+  .skip-grid, .rider-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
+  .rider-grid { max-width: 1080px; grid-template-columns: minmax(290px, 1fr) minmax(480px, 1.8fr); padding-top: 24px; }
+  .rider-grid aside { position: sticky; top: 20px; }
+}
+@media (max-width: 760px) {
+  .admin-content { padding: 12px !important; }
+  .today-date { padding: 8px 12px !important; margin-bottom: 8px !important; }
+  .filter-toggle { display: block; width: 100%; margin-bottom: 8px; }
+  #today-filters:not(.expanded) { display: none !important; }
+  #today-filters > div { width: 100% !important; margin-top: 0 !important; }
+  .admin-content button, .admin-content select, .rider-grid button, .rider-grid select {
+    min-height: 40px;
+    font-size: max(12px, .8rem) !important;
+  }
+  .admin-content a[href*="map"], .admin-content a[href^="tel:"] {
+    display: inline-flex;
+    min-height: 38px;
+    align-items: center;
+  }
+  .admin-content .mobile-stack .mobile-stack { flex-direction: row !important; align-items: center !important; }
+  .clients-table :is(th,td):first-child { display: none; }
+  .clients-table :is(th,td):nth-child(2) {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: white;
+    width: 135px;
+    max-width: 135px;
+    box-shadow: 2px 0 4px #20392e15;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .skip-grid button { min-height: 36px; }
 }

@@ -33,7 +33,7 @@
   "meal.assigned": "Assigned",
   "meal.todaysMeals": "Today's Meals",
   "skip.title": "Skip a Meal",
-  "skip.subtitle": "Select the date and meal you want to skip. Your request will be sent to the admin for approval.",
+  "skip.subtitle": "Partial skips take effect immediately. Skipping a whole meal needs admin approval.",
   "skip.selectDate": "Select Date",
   "skip.selectMeal": "Select Meal",
   "skip.today": "Today",

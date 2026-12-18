@@ -41,6 +41,11 @@ export async function POST(req: NextRequest) {
           const dateStr = current.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
           for (const meal_type of meal_types) {
+            const existing = await db.query(
+              `SELECT status FROM daily_deliveries WHERE client_id = $1 AND date = $2 AND meal_type = $3 FOR UPDATE`,
+              [client_id, dateStr, meal_type]
+            );
+            if (['delivered', 'not_available'].includes(existing.rows[0]?.status)) continue;
             const skipId = `skip_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
 
             await db.query(
@@ -57,7 +62,7 @@ export async function POST(req: NextRequest) {
 
             await db.query(
               `UPDATE daily_deliveries
-               SET status = 'skipped', meal_qty_override = NULL, skip_request_id = $1
+               SET status = 'skipped', meal_qty_override = NULL, client_skip_qty = 0, skip_request_id = $1
                WHERE client_id = $2 AND date = $3 AND meal_type = $4`,
               [skip.rows[0].id, client_id, dateStr, meal_type]
             );

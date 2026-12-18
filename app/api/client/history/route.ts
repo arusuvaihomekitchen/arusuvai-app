@@ -18,6 +18,7 @@ export async function GET(req: NextRequest) {
     const deliveries = await pool.query(
       `SELECT dd.*, NULL as delivery_person_name,
               CASE WHEN dd.status = 'skipped' THEN 0
+                   WHEN dd.status = 'delivered' THEN COALESCE(dd.delivered_qty, dd.meal_qty_override)
                    WHEN dd.date = $4 THEN COALESCE(dd.meal_qty_override, qty.plan_qty)
                    ELSE dd.meal_qty_override END AS meal_qty
        FROM daily_deliveries dd

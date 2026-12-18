@@ -8,6 +8,7 @@ import Button from '@/components/ui/Button';
 
 export default function SpecialsPage() {
   const [specials, setSpecials] = useState<TodaySpecial[]>([]);
+  const [loadError, setLoadError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [currentTime, setCurrentTime] = useState(new Date());
 
@@ -16,19 +17,23 @@ export default function SpecialsPage() {
     return () => clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    async function load() {
-      try {
-        const res = await fetch('/api/public/specials');
-        const json = await res.json();
-        if (json.success) setSpecials(json.data);
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setLoading(false);
-      }
+  async function loadSpecials() {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/public/specials');
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error('Specials unavailable');
+      setLoadError(false);
+      setSpecials(json.data);
+    } catch {
+      setLoadError(true);
+    } finally {
+      setLoading(false);
     }
-    load();
+  }
+
+  useEffect(() => {
+    loadSpecials();
   }, []);
 
   const businessPhone = "918667670695"; // Actual business WhatsApp number
@@ -84,7 +89,12 @@ export default function SpecialsPage() {
 
           {loading ? (
             <div style={{ textAlign: 'center', padding: 60, color: '#5C6E5C', fontWeight: 600 }}>Loading today's specials...</div>
-          ) : specials.length === 0 ? (
+          ) : loadError ? (
+          <div role="alert" style={{ textAlign: 'center', padding: 24 }}>
+            <p>We couldn’t load today’s specials.</p>
+            <Button onClick={loadSpecials}>Retry</Button>
+          </div>
+        ) : specials.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '60px 20px', background: 'white', borderRadius: 20, border: '1px dashed #E5E7EB', boxShadow: '0 10px 40px rgba(44,94,46,0.03)' }}>
               <div style={{ fontSize: 48, marginBottom: 16 }}>👨‍🍳</div>
               <h3 style={{ fontSize: 20, fontWeight: 800, color: '#1A2E1A', marginBottom: 8 }}>Sold Out for Today!</h3>

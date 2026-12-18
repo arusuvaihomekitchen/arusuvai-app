@@ -33,7 +33,9 @@ export async function GET() {
     const allSubs = result.rows as Subscription[];
     const currentSubs = getCurrentActiveSubscriptions(allSubs, countsRes.rows, todayIST);
     const activeSubs = currentSubs;
-    const primarySub = currentSubs[0] || allSubs[0];
+    const upcoming = allSubs.filter(s => s.status === 'active' && s.start_date > todayIST)
+      .sort((a, b) => a.start_date.localeCompare(b.start_date));
+    const primarySub = currentSubs[0] || upcoming[0] || allSubs[0];
 
     const hasLunch = currentSubs.length > 0 ? currentSubs.some(s => s.subscribe_lunch) : primarySub.subscribe_lunch;
     const hasDinner = currentSubs.length > 0 ? currentSubs.some(s => s.subscribe_dinner) : primarySub.subscribe_dinner;
@@ -140,6 +142,7 @@ export async function GET() {
       data: {
         ...sub,
         status,
+        calendar_end: upcoming.reduce((end, s) => s.end_date > end ? s.end_date : end, latestEnd),
         total_service_days: totalServiceDays,
         remaining_service_days: remainingServiceDays,
         skipCounts,

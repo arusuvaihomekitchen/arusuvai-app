@@ -744,7 +744,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                           title={Number(lunchSub.lunch_qty || 1) > 1 ? `Reduce Lunch from ${lunchSub.lunch_qty} to ${Number(lunchSub.lunch_qty) - 1}` : 'Cancel only Lunch (keeps other meals active)'}
                           style={{ background: 'white', border: '1px solid #FDBA74', color: '#C2410C', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
                         >
-                          {Number(lunchSub.lunch_qty || 1) > 1 ? '✕ Cancel 1 Lunch' : '✕ Cancel Meal'}
+                          {Number(lunchSub.lunch_qty || 1) > 1 ? 'Reduce daily Lunch' : '✕ Cancel Meal'}
                         </button>
                       )}
                       <button
@@ -850,7 +850,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                           title={Number(dinnerSub.dinner_qty || 1) > 1 ? `Reduce Dinner from ${dinnerSub.dinner_qty} to ${Number(dinnerSub.dinner_qty) - 1}` : 'Cancel only Dinner (keeps other meals active)'}
                           style={{ background: 'white', border: '1px solid #FDBA74', color: '#C2410C', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
                         >
-                          {Number(dinnerSub.dinner_qty || 1) > 1 ? '✕ Cancel 1 Dinner' : '✕ Cancel Meal'}
+                          {Number(dinnerSub.dinner_qty || 1) > 1 ? 'Reduce daily Dinner' : '✕ Cancel Meal'}
                         </button>
                       )}
                       <button
@@ -911,7 +911,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                         title="Cancel Breakfast box / meal"
                         style={{ background: 'white', border: '1px solid #FDBA74', color: '#C2410C', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
                       >
-                        {Number(bfastSub.breakfast_qty || 1) > 1 ? '✕ Cancel 1 Breakfast' : '✕ Cancel Meal'}
+                        {Number(bfastSub.breakfast_qty || 1) > 1 ? 'Reduce daily Breakfast' : '✕ Cancel Meal'}
                       </button>
                     )}
                     <button
@@ -955,7 +955,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                       onClick={() => setMealToCancel({ sub: extraSub, meal, currentQty: q })}
                       style={{ background: 'white', border: '1px solid #FDBA74', color: '#C2410C', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
                     >
-                      {q > 1 ? `✕ Cancel 1 ${meal}` : '✕ Cancel Meal'}
+                      {q > 1 ? `Reduce daily ${meal}` : '✕ Cancel Meal'}
                     </button>
                     <button
                       type="button"
@@ -1025,11 +1025,12 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                 s.subscribe_lunch ? `Lunch${Number(s.lunch_qty || 1) > 1 ? ` ×${s.lunch_qty}` : ''}` : null,
                 s.subscribe_dinner ? `Dinner${Number(s.dinner_qty || 1) > 1 ? ` ×${s.dinner_qty}` : ''}` : null,
               ].filter(Boolean).join(', ');
-              const isAct = s.status === 'active' && String(s.end_date || '').slice(0, 10) >= todayStr;
+              const upcoming = s.status === 'active' && String(s.start_date).slice(0, 10) > todayStr;
+              const isAct = !upcoming && s.status === 'active' && String(s.end_date || '').slice(0, 10) >= todayStr;
               const isExp = s.status === 'expired' || (s.status === 'active' && String(s.end_date || '').slice(0, 10) < todayStr);
-              const badgeLabel = s.status === 'cancelled' ? 'Cancelled' : isAct ? 'Active' : isExp ? 'Expired' : s.status;
-              const badgeBg = s.status === 'cancelled' ? '#F3F4F6' : isAct ? '#DCFCE7' : '#FEE2E2';
-              const badgeColor = s.status === 'cancelled' ? '#4B5563' : isAct ? '#166534' : '#991B1B';
+              const badgeLabel = upcoming ? 'Upcoming' : s.status === 'cancelled' ? 'Cancelled' : isAct ? 'Active' : isExp ? 'Expired' : s.status;
+              const badgeBg = upcoming ? '#EFF6FF' : s.status === 'cancelled' ? '#F3F4F6' : isAct ? '#DCFCE7' : '#FEE2E2';
+              const badgeColor = upcoming ? '#1D4ED8' : s.status === 'cancelled' ? '#4B5563' : isAct ? '#166534' : '#991B1B';
               return (
                 <div key={s.id} style={{ ...logItemStyle, flexWrap: 'wrap', gap: 10 }}>
                   <div>
@@ -1153,11 +1154,11 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                 <div key={d.id} style={logItemStyle}>
                   <div>
                     <div style={{ fontWeight: 700, fontSize: 13 }}>
-                      {d.meal_type} — {new Date(d.date).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}
+                      {d.meal_type}{d.delivered_qty ? ` ×${d.delivered_qty}` : ''} — {new Date(d.date).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}
                     </div>
                     {d.delivery_person_name && (
                       <div style={{ fontSize: 11, color: 'var(--color-text-light)', marginTop: 2 }}>
-                        Delivered by {d.delivery_person_name}
+                        {d.status === 'delivered' ? 'Delivered by' : 'Assigned to'} {d.delivery_person_name}
                       </div>
                     )}
                   </div>
@@ -1715,15 +1716,15 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         open={!!mealToCancel}
         onClose={() => setMealToCancel(null)}
         onConfirm={handleCancelSingleMeal}
-        title={mealToCancel && mealToCancel.currentQty > 1 ? `Cancel 1 ${mealToCancel.meal} Box` : `Cancel Only ${mealToCancel?.meal || ''}`}
+        title={mealToCancel && mealToCancel.currentQty > 1 ? `Reduce daily ${mealToCancel.meal} boxes` : `Cancel Only ${mealToCancel?.meal || ''}`}
         message={
           mealToCancel
             ? mealToCancel.currentQty > 1
-              ? `Reduce ${mealToCancel.meal} boxes from ${mealToCancel.currentQty} to ${mealToCancel.currentQty - 1} for ${client.name}? The remaining ${mealToCancel.currentQty - 1} ${mealToCancel.meal} box(es) will stay active.`
+              ? `Reduce ${mealToCancel.meal} boxes from ${mealToCancel.currentQty} to ${mealToCancel.currentQty - 1} for ${client.name}? This changes the regular plan from today onward. Completed deliveries stay unchanged. Use Today to change one date only.`
               : `Cancel only ${mealToCancel.meal} from this subscription for ${client.name}? Other active meals in the plan will keep running normally, and pending ${mealToCancel.meal} deliveries from today onward will be removed.`
             : ''
         }
-        confirmText={mealToCancel && mealToCancel.currentQty > 1 ? `Cancel 1 ${mealToCancel.meal}` : `Cancel ${mealToCancel?.meal || 'Meal'}`}
+        confirmText={mealToCancel && mealToCancel.currentQty > 1 ? `Reduce daily ${mealToCancel.meal}` : `Cancel ${mealToCancel?.meal || 'Meal'}`}
         cancelText="Keep Meal"
         variant="danger"
         loading={cancellingMeal}

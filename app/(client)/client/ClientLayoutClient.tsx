@@ -118,7 +118,7 @@ export default function ClientLayoutInner({ name, children }: ClientLayoutInnerP
       </nav>
 
       {/* Page content */}
-      <main style={{ flex: 1, maxWidth: 520, width: '100%', margin: '0 auto', padding: '20px 16px' }}>
+      <main style={{ flex: 1, maxWidth: pathname === '/client/skip' ? 960 : 520, width: '100%', margin: '0 auto', padding: '20px 16px' }}>
         {children}
       </main>
     </div>

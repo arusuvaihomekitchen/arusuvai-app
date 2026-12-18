@@ -91,7 +91,8 @@ export async function GET(req: NextRequest) {
         notes: d.delivery_note_client || '',
         status: d.status,
         rider: d.delivery_person_name || 'Unassigned',
-        box_return: formatBoxStatus(d.box_return_status),
+        box_return: d.returned_qty && d.returned_qty < d.meal_qty
+          ? `${d.returned_qty} of ${d.meal_qty} returned` : formatBoxStatus(d.box_return_status),
         gmap: d.gmap_link || '',
       });
 
@@ -215,7 +216,8 @@ export async function GET(req: NextRequest) {
         selected_meal: d.selected_meal_label,
         notes: d.delivery_note_client || '',
         status: d.status,
-        box_return: formatBoxStatus(d.box_return_status),
+        box_return: d.returned_qty && d.returned_qty < d.meal_qty
+          ? `${d.returned_qty} of ${d.meal_qty} returned` : formatBoxStatus(d.box_return_status),
         gmap: d.gmap_link || '',
       });
       if (d.box_return_status === 'not_returned') {

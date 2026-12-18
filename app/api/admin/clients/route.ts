@@ -19,6 +19,7 @@ export async function GET() {
          ) m(meal, enabled)
          WHERE m.enabled
          ORDER BY s.client_id, m.meal,
+           (s.status = 'active' AND (NOW() AT TIME ZONE 'Asia/Kolkata')::date BETWEEN s.start_date AND s.end_date) DESC,
            (s.status = 'active' AND s.end_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date) DESC,
            (m.meal <> 'latest' AND s.status = 'active') DESC,
            s.end_date DESC, s.created_at DESC, s.id DESC

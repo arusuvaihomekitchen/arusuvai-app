@@ -1,3 +1,4 @@
+import { deliveredBoxes, returnedBoxes } from '@/lib/deliveryQuantity';
 import { NextRequest, NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
@@ -15,13 +16,13 @@ export async function GET(req: NextRequest) {
     let statusClause = `d.box_return_status IN ('not_returned', 'pending')`;
     if (filter === 'not_returned') statusClause = `d.box_return_status = 'not_returned'`;
     else if (filter === 'pending') statusClause = `d.box_return_status = 'pending'`;
-    else if (filter === 'returned') statusClause = `d.box_return_status = 'returned'`;
+    else if (filter === 'returned') statusClause = `${returnedBoxes} > 0`;
     else if (filter === 'all') statusClause = `1=1`;
 
     const [rowsRes, countsRes] = await Promise.all([
       pool.query(
         `SELECT
-           d.id, d.client_id, d.date, d.meal_type, d.status,
+           ${deliveredBoxes} AS boxes, ${returnedBoxes} AS collected, d.id, d.client_id, d.date, d.meal_type, d.status,
            d.box_return_status, d.box_return_updated_at, d.delivered_at,
            u.name AS client_name, u.phone_number, u.location, u.pincode,
            dp.name AS delivery_person_name
@@ -38,9 +39,9 @@ export async function GET(req: NextRequest) {
       ),
       pool.query(
         `SELECT
-           COUNT(*) FILTER (WHERE box_return_status = 'not_returned')::int AS not_returned_count,
-           COUNT(*) FILTER (WHERE box_return_status = 'pending')::int AS pending_count,
-           COUNT(*) FILTER (WHERE box_return_status = 'returned')::int AS returned_count
+           COALESCE(SUM(${deliveredBoxes} - ${returnedBoxes}) FILTER (WHERE box_return_status = 'not_returned'), 0)::int AS not_returned_count,
+           COALESCE(SUM(${deliveredBoxes} - ${returnedBoxes}) FILTER (WHERE box_return_status = 'pending'), 0)::int AS pending_count,
+           COALESCE(SUM(${returnedBoxes}), 0)::int AS returned_count
          FROM daily_deliveries
          WHERE status = 'delivered'`
       ),

@@ -1,3 +1,5 @@
+import { boxReturn } from '@/lib/boxReturns';
+import { quantityColumns, quantityJoin } from '@/lib/deliveryQuantity';
 import { NextRequest, NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
@@ -16,7 +18,9 @@ export async function PATCH(
     }
 
     const { id } = await params;
-    const { status, delivery_note, box_return_status, expected_override } = (await req.json()) as {
+    const { status, delivery_note, box_return_status, returned_qty, expected_qty, expected_override } = (await req.json()) as {
+      returned_qty?: number;
+      expected_qty?: number;
       expected_override?: number | null;
       status?: 'delivered' | 'not_available' | 'assigned';
       delivery_note?: string;
@@ -33,61 +37,50 @@ export async function PATCH(
       return NextResponse.json<ApiResponse>({ success: false, error: 'Nothing to update' }, { status: 400 });
     }
 
-    const setClauses: string[] = [];
-    const values: unknown[] = [];
-    let idx = 1;
-
-    if (status) {
-      setClauses.push(`status = $${idx++}`);
-      values.push(status);
-      setClauses.push(`delivery_note = COALESCE($${idx++}, delivery_note)`);
-      values.push(delivery_note ?? null);
-      setClauses.push(`delivered_at = ${status === 'delivered' ? 'NOW()' : 'NULL'}`);
-    }
-    if (box_return_status) {
-      setClauses.push(`box_return_status = $${idx++}`);
-      values.push(box_return_status);
-      setClauses.push(`box_return_updated_at = NOW()`);
-    }
-
-    const idParam = idx++;
-    const riderParam = idx++;
-    values.push(id, session.id);
-    const ownershipClause = !status && box_return_status
-      ? `(
-           delivery_person_id = $${riderParam}
-           OR EXISTS (
-             SELECT 1 FROM daily_deliveries cur
-             WHERE cur.client_id = daily_deliveries.client_id
-               AND cur.delivery_person_id = $${riderParam}
-               AND cur.date >= daily_deliveries.date
-               AND cur.status NOT IN ('skipped')
-           )
-         )`
-      : `delivery_person_id = $${riderParam}`;
-
-    // A rider may still have the confirmation open when Admin changes the count.
-    let quantityGuard = '';
-    if (status && expected_override !== undefined) {
-      values.push(expected_override);
-      quantityGuard = `AND meal_qty_override IS NOT DISTINCT FROM $${idx++}::integer`;
-    }
-    const result = await pool.query(
-      `UPDATE daily_deliveries
-       SET ${setClauses.join(', ')}
-       WHERE id = $${idParam} AND status <> 'skipped' AND ${ownershipClause} ${quantityGuard}
-       RETURNING *`,
-      values
-    );
-
-    if (result.rows.length === 0) {
-      return NextResponse.json<ApiResponse>(
-        { success: false, error: 'Delivery not found or not assigned to you' },
-        { status: 404 }
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      const { rows: [row] } = await db.query(
+        `SELECT dd.*, ${quantityColumns} FROM daily_deliveries dd
+         ${quantityJoin('dd.date', 'dd.client_id')}
+         WHERE dd.id = $1 AND (dd.delivery_person_id = $2 OR ($3 AND EXISTS (
+           SELECT 1 FROM daily_deliveries cur WHERE cur.client_id = dd.client_id
+           AND cur.delivery_person_id = $2 AND cur.date >= dd.date AND cur.status <> 'skipped'
+         ))) FOR UPDATE OF dd`,
+        [id, session.id, !status]
       );
+      const valid = row && (status === 'assigned' ? ['delivered', 'not_available'].includes(row.status)
+        : row.status === (status ? 'assigned' : 'delivered'));
+      if (!valid || (expected_override !== undefined && row.meal_qty_override !== expected_override)
+          || (expected_qty !== undefined && row.meal_qty !== expected_qty)) {
+        await db.query('ROLLBACK');
+        return NextResponse.json({ success: false, error: 'Delivery changed. Refresh and try again.' }, { status: 409 });
+      }
+      const delivering = status === 'delivered';
+      const boxes = boxReturn(box_return_status || 'pending', row.meal_qty, returned_qty);
+      if (!boxes) {
+        await db.query('ROLLBACK');
+        return NextResponse.json({ success: false, error: 'Invalid number of boxes returned.' }, { status: 400 });
+      }
+      const result = await db.query(
+        `UPDATE daily_deliveries
+         SET status = COALESCE($2, status),
+             delivery_note = COALESCE($3, delivery_note),
+             delivered_at = CASE WHEN $2 = 'delivered' THEN NOW() WHEN $2 IS NULL THEN delivered_at END,
+             delivered_qty = CASE WHEN $2 = 'delivered' THEN $4::int WHEN $2 IS NULL THEN delivered_qty END,
+             box_return_status = $5, returned_qty = $6, box_return_updated_at = NOW()
+         WHERE id = $1 RETURNING *`,
+        [id, status ?? null, delivery_note ?? null, row.meal_qty,
+         status && !delivering ? 'pending' : boxes.status, status && !delivering ? null : boxes.returned]
+      );
+      await db.query('COMMIT');
+      return NextResponse.json<ApiResponse>({ success: true, data: result.rows[0] });
+    } catch (err) {
+      await db.query('ROLLBACK');
+      throw err;
+    } finally {
+      db.release();
     }
-
-    return NextResponse.json<ApiResponse>({ success: true, data: result.rows[0] });
   } catch (err) {
     console.error('[delivery/deliveries/[id]]', err);
     return NextResponse.json<ApiResponse>({ success: false, error: 'Server error' }, { status: 500 });

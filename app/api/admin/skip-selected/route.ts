@@ -57,7 +57,7 @@ export async function POST(req: NextRequest) {
         [skipId, delivery.client_id, date, meal_type, session.id]
       );
       await db.query(
-        `UPDATE daily_deliveries SET status = 'skipped', meal_qty_override = NULL, skip_request_id = $1 WHERE id = $2`,
+        `UPDATE daily_deliveries SET status = 'skipped', meal_qty_override = NULL, client_skip_qty = 0, skip_request_id = $1 WHERE id = $2`,
         [skip.rows[0].id, delivery.id]
       );
       results.push({ client_id: delivery.client_id, status: 'skipped' });

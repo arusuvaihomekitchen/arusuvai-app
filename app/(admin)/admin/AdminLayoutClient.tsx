@@ -21,6 +21,12 @@ export default function AdminLayoutInner({ name, children }: { name: string; chi
   const { t } = useTranslation();
   const router = useRouter();
   const pathname = usePathname();
+  const nav = React.useRef<HTMLElement>(null);
+  React.useEffect(() => {
+    const bar = nav.current;
+    const tab = bar?.querySelector<HTMLElement>('[aria-current]');
+    if (bar && tab) bar.scrollLeft = tab.offsetLeft - (bar.clientWidth - tab.offsetWidth) / 2;
+  }, [pathname]);
   const [signingOut, setSigningOut] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
@@ -178,7 +184,7 @@ export default function AdminLayoutInner({ name, children }: { name: string; chi
       </header>
 
       {/* Nav tabs — horizontal scroll */}
-      <nav className="mobile-nav-sticky" style={{
+      <nav ref={nav} aria-label="Admin sections" className="mobile-nav-sticky" style={{
         background: 'white',
         borderBottom: '1px solid var(--color-border)',
         display: 'flex', padding: '6px 8px', gap: 4,
@@ -186,10 +192,11 @@ export default function AdminLayoutInner({ name, children }: { name: string; chi
         position: 'sticky', top: 62, zIndex: 10,
       }}>
         {adminTabs.map((tab) => {
-          const active = pathname === tab.href;
+          const active = pathname === tab.href || (tab.href !== '/admin' && pathname.startsWith(tab.href + '/'));
           return (
             <button
               key={tab.href}
+              aria-current={active ? 'page' : undefined}
               onClick={() => router.push(tab.href)}
               style={{
                 padding: '9px 14px',
@@ -208,7 +215,7 @@ export default function AdminLayoutInner({ name, children }: { name: string; chi
       </nav>
 
       {/* Content */}
-      <main style={{ flex: 1, maxWidth: 960, width: '100%', margin: '0 auto', padding: '20px 16px' }}>
+      <main className="admin-content" style={{ flex: 1, maxWidth: 1060, width: '100%', margin: '0 auto', padding: '20px 16px' }}>
         {children}
       </main>
 
