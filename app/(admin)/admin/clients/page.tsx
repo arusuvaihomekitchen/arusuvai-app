@@ -380,11 +380,29 @@ export default function AdminClientsPage() {
     return hasActiveMeal ? 'active' : 'expired';
   }
 
+  const EXPIRING_SOON_DAYS = 5;
+
   function remainingDays(c: ClientRow) {
     const perMeal = remainingDaysPerMeal(c);
     const activeValues = [perMeal.Lunch, perMeal.Dinner, perMeal.Breakfast].filter((v): v is number => v !== null);
     if (activeValues.length === 0) return 0;
     return Math.max(...activeValues);
+  }
+
+  function isExpiringSoon(c: ClientRow) {
+    if (!c.is_active || getSubStatus(c) !== 'active') return false;
+    const today = new Date(todayStr);
+    today.setHours(0, 0, 0, 0);
+    const adjustedDates = getAdjustedEndDates(c);
+    const perMeal = remainingDaysPerMeal(c);
+    return (['Lunch', 'Dinner', 'Breakfast'] as const).some((meal) => {
+      const days = perMeal[meal];
+      const end = adjustedDates[meal];
+      if (days === null || !end) return false;
+      const endDay = new Date(end);
+      endDay.setHours(0, 0, 0, 0);
+      return endDay >= today && days <= EXPIRING_SOON_DAYS;
+    });
   }
 
   async function addClient() {
@@ -483,9 +501,7 @@ export default function AdminClientsPage() {
     } else if (statusFilter === 'expired_sub') {
       return c.is_active && (subStatus === 'expired' || subStatus === 'not_started');
     } else if (statusFilter === 'expiring_soon') {
-      if (!c.is_active || subStatus !== 'active') return false;
-      const rem = remainingDays(c);
-      return rem <= 3;
+      return isExpiringSoon(c);
     } else if (statusFilter === 'deactivated') {
       return !c.is_active;
     } else {
@@ -935,7 +951,7 @@ export default function AdminClientsPage() {
           { id: 'all', label: 'All Active Profiles', count: allActiveCount, icon: '👥' },
           { id: 'active_sub', label: 'Active Subscriptions', count: activeSubCount, icon: '🟢' },
           { id: 'expired_sub', label: 'Expired/No Sub', count: expiredSubCount, icon: '🔴' },
-          { id: 'expiring_soon', label: 'Expiring Soon (≤3 days)', count: clients.filter(c => c.is_active && getSubStatus(c) === 'active' && remainingDays(c) <= 3).length, icon: '⏳' },
+          { id: 'expiring_soon', label: `Expiring Soon (≤${EXPIRING_SOON_DAYS} days)`, count: clients.filter(isExpiringSoon).length, icon: '⏳' },
           { id: 'deactivated', label: 'Deactivated', count: deactivatedCount, icon: '🚫' },
         ].map((tab) => {
           const isSel = statusFilter === tab.id;
@@ -1096,7 +1112,7 @@ export default function AdminClientsPage() {
                             {mealRem.Lunch !== null && (
                               <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: 4 }}>
                                 <span>🍱 Lunch:</span>
-                                <span style={{ color: mealRem.Lunch <= 3 ? '#DC2626' : 'var(--color-primary)' }}>
+                                <span style={{ color: mealRem.Lunch <= EXPIRING_SOON_DAYS ? '#DC2626' : 'var(--color-primary)' }}>
                                   {mealRem.Lunch} {mealRem.Lunch === 1 ? 'day' : 'days'} left
                                 </span>
                               </div>
@@ -1104,7 +1120,7 @@ export default function AdminClientsPage() {
                             {mealRem.Dinner !== null && (
                               <div style={{ fontSize: 12, fontWeight: 700, color: '#7C3AED', display: 'flex', alignItems: 'center', gap: 4 }}>
                                 <span>🌙 Dinner:</span>
-                                <span style={{ color: mealRem.Dinner <= 3 ? '#DC2626' : '#7C3AED' }}>
+                                <span style={{ color: mealRem.Dinner <= EXPIRING_SOON_DAYS ? '#DC2626' : '#7C3AED' }}>
                                   {mealRem.Dinner} {mealRem.Dinner === 1 ? 'day' : 'days'} left
                                 </span>
                               </div>
@@ -1112,7 +1128,7 @@ export default function AdminClientsPage() {
                             {mealRem.Breakfast !== null && (
                               <div style={{ fontSize: 12, fontWeight: 700, color: '#D97706', display: 'flex', alignItems: 'center', gap: 4 }}>
                                 <span>🍳 Breakfast:</span>
-                                <span>
+                                <span style={{ color: mealRem.Breakfast <= EXPIRING_SOON_DAYS ? '#DC2626' : '#D97706' }}>
                                   {mealRem.Breakfast} {mealRem.Breakfast === 1 ? 'day' : 'days'} left
                                 </span>
                               </div>
@@ -1231,17 +1247,17 @@ export default function AdminClientsPage() {
                       <span style={{ color: 'var(--color-text-light)' }}>Days left</span>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, alignItems: 'flex-end' }}>
                         {mealRem.Lunch !== null && (
-                          <span style={{ fontWeight: 700, color: mealRem.Lunch <= 3 ? '#DC2626' : 'var(--color-primary)', fontSize: 11 }}>
+                          <span style={{ fontWeight: 700, color: mealRem.Lunch <= EXPIRING_SOON_DAYS ? '#DC2626' : 'var(--color-primary)', fontSize: 11 }}>
                             🍱 Lunch: {mealRem.Lunch}d left
                           </span>
                         )}
                         {mealRem.Dinner !== null && (
-                          <span style={{ fontWeight: 700, color: mealRem.Dinner <= 3 ? '#DC2626' : '#7C3AED', fontSize: 11 }}>
+                          <span style={{ fontWeight: 700, color: mealRem.Dinner <= EXPIRING_SOON_DAYS ? '#DC2626' : '#7C3AED', fontSize: 11 }}>
                             🌙 Dinner: {mealRem.Dinner}d left
                           </span>
                         )}
                         {mealRem.Breakfast !== null && (
-                          <span style={{ fontWeight: 700, color: '#D97706', fontSize: 11 }}>
+                          <span style={{ fontWeight: 700, color: mealRem.Breakfast <= EXPIRING_SOON_DAYS ? '#DC2626' : '#D97706', fontSize: 11 }}>
                             🍳 Breakfast: {mealRem.Breakfast}d left
                           </span>
                         )}
