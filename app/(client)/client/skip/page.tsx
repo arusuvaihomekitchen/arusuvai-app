@@ -4,7 +4,17 @@ import React, { useEffect, useState } from 'react';
 import Badge from '@/components/ui/Badge';
 import Modal from '@/components/ui/Modal';
 import Button from '@/components/ui/Button';
+import QuantityStepper from '@/components/ui/QuantityStepper';
 import type { SkipRequest } from '@/types';
+
+interface PartialSkipRow {
+  id: string;
+  date: string;
+  meal_type: MealType;
+  status: string;
+  meal_qty_override: number;
+  plan_qty: number;
+}
 import { formatDate, addServiceDays } from '@/lib/dateUtils';
 import { useTranslation } from '@/i18n';
 
@@ -48,7 +58,14 @@ export default function SkipMealPage() {
   const [sub, setSub] = useState<any | null>(null);
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
   const [selectedMeals, setSelectedMeals] = useState<MealType[]>([]);
+  const [skipQtyByMeal, setSkipQtyByMeal] = useState<Record<MealType, number>>({
+    Breakfast: 1,
+    Lunch: 1,
+    Dinner: 1,
+  });
   const [requests, setRequests] = useState<SkipRequest[]>([]);
+  const [partialSkips, setPartialSkips] = useState<PartialSkipRow[]>([]);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [error, setError] = useState('');
@@ -63,10 +80,17 @@ export default function SkipMealPage() {
   const skipsCount = requests.filter(r => r.status === 'approved').length;
   const maxDateStr = sub ? addServiceDays(sub.end_date, skipsCount).toISOString().slice(0, 10) : '';
 
-  useEffect(() => {
-    fetch('/api/client/skip-requests')
+  const loadSkipData = () => {
+    fetch('/api/client/skip-requests', { cache: 'no-store' })
       .then((r) => r.json())
-      .then((d) => setRequests(d.data ?? []));
+      .then((d) => {
+        setRequests(d.data ?? []);
+        setPartialSkips(d.partialSkips ?? []);
+      });
+  };
+
+  useEffect(() => {
+    loadSkipData();
 
     fetch('/api/client/subscription')
       .then((r) => r.json())
@@ -96,11 +120,18 @@ export default function SkipMealPage() {
       });
   }, []);
 
+  const getPlanQty = (m: MealType) => {
+    if (!sub) return 1;
+    const raw = m === 'Breakfast' ? sub.breakfast_qty : m === 'Lunch' ? sub.lunch_qty : sub.dinner_qty;
+    return Math.max(1, Number(raw ?? 1) || 1);
+  };
+
   const toggleMeal = (m: MealType) => {
     setSelectedMeals((prev) => {
       if (prev.includes(m)) {
         return prev.filter((x) => x !== m);
       } else {
+        setSkipQtyByMeal((q) => ({ ...q, [m]: 1 }));
         return [...prev, m];
       }
     });
@@ -262,28 +293,37 @@ export default function SkipMealPage() {
         fetch('/api/client/skip-requests', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ date: d, meal_type: m }),
+          body: JSON.stringify({
+            date: d,
+            meal_type: m,
+            skip_qty: Math.min(getPlanQty(m), skipQtyByMeal[m] || 1),
+          }),
         })
       );
       const responses = await Promise.all(promises);
-      let successCount = 0;
+      let fullSuccessCount = 0;
+      let partialSuccessCount = 0;
       let lastError = '';
-      const newRequests: SkipRequest[] = [];
 
       for (const res of responses) {
         const data = await res.json();
         if (data.success) {
-          successCount++;
-          newRequests.push(data.data);
+          if (data.partial) partialSuccessCount++;
+          else fullSuccessCount++;
         } else {
           lastError = data.error ?? t('skip.failed');
         }
       }
 
-      if (successCount > 0) {
+      const totalSuccess = fullSuccessCount + partialSuccessCount;
+      if (totalSuccess > 0) {
         setShowConfirm(false);
-        setSuccessMsg(t('skip.success_multi', { count: successCount }));
-        setRequests((prev) => [...newRequests, ...prev]);
+        setSuccessMsg(
+          partialSuccessCount > 0 && fullSuccessCount === 0
+            ? `Updated box count for ${partialSuccessCount} meal${partialSuccessCount > 1 ? 's' : ''}.`
+            : t('skip.success_multi', { count: totalSuccess })
+        );
+        loadSkipData();
         setSelectedDates([]);
         setSelectedMeals([]);
       } else {
@@ -295,19 +335,44 @@ export default function SkipMealPage() {
     }
   }
 
+  async function restorePartialSkip(deliveryId: string) {
+    setRestoringId(deliveryId);
+    setError('');
+    try {
+      const res = await fetch(`/api/client/skip-requests?delivery_id=${encodeURIComponent(deliveryId)}`, {
+        method: 'DELETE',
+      });
+      const json = await res.json();
+      if (json.success) {
+        setSuccessMsg('Restored full regular box count.');
+        loadSkipData();
+      } else {
+        setError(json.error || 'Could not restore box count.');
+      }
+    } finally {
+      setRestoringId(null);
+    }
+  }
+
   const getExistingSkip = (dStr: string, meal: MealType) => {
     return requests.find(
       (r) => r.date.slice(0, 10) === dStr && r.meal_type === meal
     );
   };
 
+  const getExistingPartial = (dStr: string, meal: MealType) => {
+    return partialSkips.find(
+      (p) => String(p.date).slice(0, 10) === dStr && p.meal_type === meal
+    );
+  };
+
   const requestsToSubmit: { date: string; meal: MealType }[] = [];
   for (const d of selectedDates) {
     for (const m of selectedMeals) {
-      const alreadyExists = requests.some(
+      const fullExists = requests.some(
         (r) => r.date.slice(0, 10) === d && r.meal_type === m
       );
-      if (!alreadyExists) {
+      if (!fullExists) {
         requestsToSubmit.push({ date: d, meal: m });
       }
     }
@@ -596,10 +661,11 @@ export default function SkipMealPage() {
           <div style={sectionCard}>
             <label style={sectionLabel}>{t('skip.step2')}</label>
             <div style={{ display: 'flex', gap: 8 }}>
-              {([['Breakfast', '🍳', sub?.subscribe_breakfast === true], ['Lunch', '🍱', sub?.subscribe_lunch !== false], ['Dinner', '🌙', sub?.subscribe_dinner !== false]] as [MealType, string, boolean][])
+              {([['Breakfast', '☕', sub?.subscribe_breakfast === true], ['Lunch', '🍱', sub?.subscribe_lunch !== false], ['Dinner', '🌙', sub?.subscribe_dinner !== false]] as [MealType, string, boolean][])
                 .filter(([,, active]) => active)
                 .map(([m, icon]) => {
                   const isSel = selectedMeals.includes(m);
+                  const planQty = getPlanQty(m);
                   return (
                     <button
                       key={m}
@@ -616,10 +682,75 @@ export default function SkipMealPage() {
                     >
                       <span style={{ fontSize: 22 }}>{icon}</span>
                       <span>{getLocalizedMealName(m)}</span>
+                      {planQty > 1 && (
+                        <span style={{
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          opacity: isSel ? 0.9 : 0.75,
+                        }}>
+                          ×{planQty} boxes
+                        </span>
+                      )}
                     </button>
                   );
                 })}
             </div>
+
+            {/* Box count picker when a selected meal has multiple boxes */}
+            {selectedMeals.some((m) => getPlanQty(m) > 1) && (
+              <div style={{
+                marginTop: 12,
+                padding: 12,
+                borderRadius: 12,
+                background: '#F6FAF5',
+                border: '1px solid #D5E5D5',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+              }}>
+                <div style={{ fontSize: 11.5, fontWeight: 800, color: '#1E4020', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  How many boxes to skip?
+                </div>
+                {selectedMeals
+                  .filter((m) => getPlanQty(m) > 1)
+                  .map((m) => {
+                    const planQty = getPlanQty(m);
+                    const skipQty = Math.min(planQty, skipQtyByMeal[m] || 1);
+                    const deliverQty = planQty - skipQty;
+                    return (
+                      <div key={m} style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        flexWrap: 'wrap',
+                        background: 'white',
+                        borderRadius: 10,
+                        padding: '8px 10px',
+                        border: '1px solid #E5E7EB',
+                      }}>
+                        <div>
+                          <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text)' }}>
+                            {getLocalizedMealName(m)} ({planQty} boxes)
+                          </div>
+                          <div style={{ fontSize: 11, fontWeight: 600, color: deliverQty > 0 ? '#166534' : '#B45309' }}>
+                            {deliverQty > 0
+                              ? `Deliver ${deliverQty} ${deliverQty === 1 ? 'box' : 'boxes'} (this date only)`
+                              : 'Full skip (adds 1 service day after approval)'}
+                          </div>
+                        </div>
+                        <QuantityStepper
+                          ariaLabel={`${m} boxes to skip`}
+                          value={skipQty}
+                          min={1}
+                          max={planQty}
+                          onChange={(v) => setSkipQtyByMeal((q) => ({ ...q, [m]: v }))}
+                        />
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
           </div>
 
           {/* Error */}
@@ -637,21 +768,36 @@ export default function SkipMealPage() {
           {selectedDates.flatMap((d) => 
             selectedMeals.map((m) => {
               const skip = getExistingSkip(d, m);
-              if (!skip) return null;
-              return (
-                <div key={`${d}-${m}`} style={{
-                  background: '#F7F8F5', border: '1.5px solid var(--color-border)',
-                  borderRadius: 12, padding: '12px 16px', marginBottom: 16,
-                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-muted)' }}>
-                    {t('skip.alreadyRequested', { meal: getLocalizedMealName(m) })} ({formatDateLabel(d)})
+              const partial = getExistingPartial(d, m);
+              if (skip) {
+                return (
+                  <div key={`${d}-${m}`} style={{
+                    background: '#F7F8F5', border: '1.5px solid var(--color-border)',
+                    borderRadius: 12, padding: '12px 16px', marginBottom: 12,
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                  }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-muted)' }}>
+                      {t('skip.alreadyRequested', { meal: getLocalizedMealName(m) })} ({formatDateLabel(d)})
+                    </div>
+                    <Badge variant={skip.status === 'approved' ? 'skipped' : skip.status}>
+                      {getStatusLabel(skip.status)}
+                    </Badge>
                   </div>
-                  <Badge variant={skip.status === 'approved' ? 'skipped' : skip.status}>
-                    {getStatusLabel(skip.status)}
-                  </Badge>
-                </div>
-              );
+                );
+              }
+              if (partial) {
+                const skippedCount = Math.max(0, partial.plan_qty - partial.meal_qty_override);
+                return (
+                  <div key={`${d}-${m}-partial`} style={{
+                    background: '#FEF3C7', border: '1.5px solid #FDE68A',
+                    borderRadius: 12, padding: '10px 14px', marginBottom: 12,
+                    fontSize: 12.5, fontWeight: 700, color: '#92400E',
+                  }}>
+                    ℹ️ {getLocalizedMealName(m)} on {formatDateLabel(d)} currently delivers {partial.meal_qty_override} of {partial.plan_qty} boxes ({skippedCount} skipped). Submitting again updates it.
+                  </div>
+                );
+              }
+              return null;
             })
           )}
 
@@ -665,6 +811,64 @@ export default function SkipMealPage() {
             </Button>
           )}
         </>
+      )}
+
+      {/* Partial box skips */}
+      {partialSkips.length > 0 && (
+        <div style={{ marginTop: 28 }}>
+          <h3 style={{
+            fontSize: 12, fontWeight: 700, color: 'var(--color-text-muted)',
+            textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 12,
+          }}>
+            Partial Box Skips
+          </h3>
+          {partialSkips.map((p) => {
+            const skippedCount = Math.max(0, p.plan_qty - p.meal_qty_override);
+            const canUndo = ['pending', 'assigned'].includes(p.status) && String(p.date).slice(0, 10) >= todayVal;
+            return (
+              <div
+                key={p.id}
+                style={{
+                  background: 'white',
+                  border: '1.5px solid #FDE68A',
+                  borderRadius: 12, padding: '13px 16px',
+                  marginBottom: 8,
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap',
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text)' }}>
+                    {getLocalizedMealName(p.meal_type)} — {formatDateLabel(p.date)}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: '#92400E', fontWeight: 600, marginTop: 2 }}>
+                    Skipped {skippedCount} {skippedCount === 1 ? 'box' : 'boxes'} · Delivering {p.meal_qty_override} of {p.plan_qty}
+                  </div>
+                </div>
+                {canUndo ? (
+                  <button
+                    type="button"
+                    disabled={restoringId === p.id}
+                    onClick={() => restorePartialSkip(p.id)}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: 8,
+                      border: '1px solid #D1D5DB',
+                      background: '#F9FAFB',
+                      color: '#374151',
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {restoringId === p.id ? 'Restoring…' : `Restore ${p.plan_qty} boxes`}
+                  </button>
+                ) : (
+                  <Badge variant="pending">Partial</Badge>
+                )}
+              </div>
+            );
+          })}
+        </div>
       )}
 
       {/* My Skip Requests */}
@@ -716,7 +920,13 @@ export default function SkipMealPage() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, margin: '10px 0', alignItems: 'center', maxHeight: 150, overflowY: 'auto' }}>
             {selectedDates.map(d => (
               <div key={d} style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-primary)' }}>
-                • {formatDateLabel(d)}: {selectedMeals.map(m => getLocalizedMealName(m)).join(', ')}
+                • {formatDateLabel(d)}: {selectedMeals.map((m) => {
+                  const planQty = getPlanQty(m);
+                  const skipQty = Math.min(planQty, skipQtyByMeal[m] || 1);
+                  return planQty > 1
+                    ? `${getLocalizedMealName(m)} (${skipQty} of ${planQty} boxes)`
+                    : getLocalizedMealName(m);
+                }).join(', ')}
               </div>
             ))}
           </div>

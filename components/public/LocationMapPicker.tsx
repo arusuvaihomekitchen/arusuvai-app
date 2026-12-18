@@ -196,7 +196,7 @@ export default function LocationMapPicker({ gmapLink, areaHint, onSelectLink }: 
       },
       () => {
         setLocating(false);
-        setMapNotice('Please allow location permission or tap directly on the map to drop a pin.');
+        setMapNotice('Location access is turned off in browser settings — simply search your street above or tap directly on the map to drop a pin.');
       },
       { enableHighAccuracy: true, timeout: 10000 }
     );

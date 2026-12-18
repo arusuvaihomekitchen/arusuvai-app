@@ -289,7 +289,7 @@ function OnboardFormInner() {
                   <option value="">— Select from configured areas —</option>
                   {locations.map((l) => (
                     <option key={l.location} value={l.location}>
-                      {l.location}{l.pincode ? ` (${l.pincode})` : ''} — ₹{Number(l.charge)} delivery
+                      {l.location}{l.pincode ? ` (${l.pincode})` : ''} — {Number(l.charge) === 0 ? 'Free Delivery' : `₹${Number(l.charge)}/month delivery`}
                     </option>
                   ))}
                 </select>
@@ -309,7 +309,7 @@ function OnboardFormInner() {
 
             {matchedFare && (
               <div style={{ marginTop: 8, padding: '8px 12px', borderRadius: 10, background: '#ECFDF5', border: '1px solid #86EFAC', fontSize: 12.5, fontWeight: 700, color: '#166534' }}>
-                ✓ Serviceable Area: {matchedFare.location} · Delivery charge: ₹{Number(matchedFare.charge)}
+                ✓ Serviceable Area: {matchedFare.location} · {Number(matchedFare.charge) === 0 ? 'Free Delivery' : `Monthly delivery charge: ₹${Number(matchedFare.charge)}/month`}
               </div>
             )}
 

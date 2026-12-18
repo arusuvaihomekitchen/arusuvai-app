@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Button from '@/components/ui/Button';
+import MapPickerToggle from '@/components/public/MapPickerToggle';
 import { swrFetch, invalidateCache } from '@/lib/clientCache';
 
 interface Fare { location: string; charge: number; pincode?: string | null; }
@@ -16,6 +17,9 @@ export default function AdminPricingPage() {
   const [newPin, setNewPin] = useState('');
   const [newCharge, setNewCharge] = useState('');
   const [saving, setSaving] = useState(false);
+  const [kitchenLink, setKitchenLink] = useState('https://www.google.com/maps?q=13.060429,80.275070');
+  const [savingKitchen, setSavingKitchen] = useState(false);
+  const [kitchenSaved, setKitchenSaved] = useState(false);
 
   const load = (bypassCache = false) => {
     setLoading(true);
@@ -28,8 +32,38 @@ export default function AdminPricingPage() {
 
   useEffect(() => {
     const unsub = load();
+    fetch('/api/admin/settings')
+      .then((r) => r.json())
+      .then((res) => {
+        if (res.success && res.data?.kitchen_gmap_link) {
+          setKitchenLink(res.data.kitchen_gmap_link);
+        }
+      })
+      .catch(() => {});
     return unsub;
   }, []);
+
+  async function saveKitchenLocation() {
+    setSavingKitchen(true);
+    setKitchenSaved(false);
+    try {
+      const m = kitchenLink.match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+      const settings: Record<string, string> = { kitchen_gmap_link: kitchenLink.trim() };
+      if (m) {
+        settings.kitchen_lat = m[1];
+        settings.kitchen_lng = m[2];
+      }
+      const res = await fetch('/api/admin/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settings }),
+      });
+      const json = await res.json();
+      if (json.success) setKitchenSaved(true);
+    } finally {
+      setSavingKitchen(false);
+    }
+  }
 
   async function save(location: string, charge: string, pincode: string) {
     setSaving(true);
@@ -65,8 +99,11 @@ export default function AdminPricingPage() {
       </h1>
 
       <div style={{ background: 'white', border: '1.5px solid var(--color-border)', borderRadius: 20, padding: 20 }}>
-        <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-text-light)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 14 }}>
-          Per-Location Delivery Charges
+        <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-text-light)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 4 }}>
+          Monthly Delivery Charges per Location
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 14 }}>
+          Monthly delivery fee shown per area (enter 0 for Free Delivery).
         </div>
 
         {loading ? (
@@ -127,7 +164,23 @@ export default function AdminPricingPage() {
                     </>
                   ) : (
                     <>
-                      <span style={{ fontSize: 14, fontWeight: 800, color: 'var(--color-text)' }}>₹{Number(f.charge).toFixed(2)}</span>
+                      {Number(f.charge) === 0 ? (
+                        <span style={{
+                          fontSize: 12,
+                          fontWeight: 800,
+                          color: '#166534',
+                          background: '#DCFCE7',
+                          border: '1px solid #86EFAC',
+                          padding: '3px 9px',
+                          borderRadius: 999,
+                        }}>
+                          Free Delivery
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: 14, fontWeight: 800, color: 'var(--color-text)' }}>
+                          ₹{Number(f.charge).toFixed(2)} <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)' }}>/ month</span>
+                        </span>
+                      )}
                       <button
                         onClick={() => { setEditing(f.location); setEditVal(String(f.charge)); setEditPin(f.pincode || ''); }}
                         style={editBtnStyle}
@@ -166,7 +219,7 @@ export default function AdminPricingPage() {
                 />
                 <input
                   type="number"
-                  placeholder="₹ charge"
+                  placeholder="₹ monthly charge"
                   value={newCharge}
                   onChange={(e) => setNewCharge(e.target.value)}
                   style={{ flex: 1, minWidth: 85, padding: '9px 12px', border: '1.5px solid var(--color-border)', borderRadius: 10, fontSize: 12 }}
@@ -176,6 +229,35 @@ export default function AdminPricingPage() {
             </div>
           </>
         )}
+      </div>
+
+      {/* Kitchen HQ Start Point for Route Optimization */}
+      <div style={{ background: 'white', border: '1.5px solid var(--color-border)', borderRadius: 20, padding: 20, marginTop: 18 }}>
+        <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-text-light)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 4 }}>
+          Kitchen HQ Start Point (Route Optimization)
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
+          Riders&apos; optimized routes start from here (Triplicane Kitchen HQ). Drop a pin if you ever move.
+        </div>
+        <input
+          value={kitchenLink}
+          onChange={(e) => { setKitchenLink(e.target.value); setKitchenSaved(false); }}
+          placeholder="https://www.google.com/maps?q=13.060429,80.275070"
+          style={{ width: '100%', padding: '9px 12px', border: '1.5px solid var(--color-border)', borderRadius: 10, fontSize: 12, boxSizing: 'border-box' }}
+        />
+        <MapPickerToggle
+          gmapLink={kitchenLink}
+          areaHint="MJB St, Triplicane, Chennai 600005"
+          onSelectLink={(link) => { setKitchenLink(link); setKitchenSaved(false); }}
+        />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 12 }}>
+          <Button size="sm" loading={savingKitchen} onClick={saveKitchenLocation}>
+            Save Kitchen Location
+          </Button>
+          {kitchenSaved && (
+            <span style={{ fontSize: 12, fontWeight: 700, color: '#166534' }}>✓ Kitchen pin saved</span>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -52,6 +52,20 @@ export async function GET() {
       ? uniqueCurrentSubs.reduce((sum, s) => sum + Number(s.amount), 0)
       : Number(primarySub.amount);
 
+    const lunchSub = activeSubs.find(s => s.subscribe_lunch) || allSubs.find(s => s.subscribe_lunch) || null;
+    const dinnerSub = activeSubs.find(s => s.subscribe_dinner) || allSubs.find(s => s.subscribe_dinner) || null;
+    const bfastSub = activeSubs.find(s => s.subscribe_breakfast) || allSubs.find(s => s.subscribe_breakfast) || null;
+
+    const subQty = (meal: 'Breakfast' | 'Lunch' | 'Dinner', fallbackSub: Subscription | null) => {
+      const col = meal === 'Breakfast' ? 'breakfast_qty' : meal === 'Lunch' ? 'lunch_qty' : 'dinner_qty';
+      const flag = meal === 'Breakfast' ? 'subscribe_breakfast' : meal === 'Lunch' ? 'subscribe_lunch' : 'subscribe_dinner';
+      const matching = uniqueCurrentSubs.filter((s) => s[flag] && s.end_date >= todayIST);
+      if (matching.length > 0) {
+        return matching.reduce((sum, s) => sum + (Number(s[col] ?? 1) || 1), 0);
+      }
+      return Number(fallbackSub?.[col] ?? 1) || 1;
+    };
+
     const sub: Subscription = {
       ...primarySub,
       amount: totalAmount,
@@ -60,11 +74,10 @@ export async function GET() {
       subscribe_lunch: hasLunch,
       subscribe_dinner: hasDinner,
       subscribe_breakfast: hasBfast,
+      breakfast_qty: subQty('Breakfast', bfastSub),
+      lunch_qty: subQty('Lunch', lunchSub),
+      dinner_qty: subQty('Dinner', dinnerSub),
     };
-
-    const lunchSub = activeSubs.find(s => s.subscribe_lunch) || allSubs.find(s => s.subscribe_lunch) || null;
-    const dinnerSub = activeSubs.find(s => s.subscribe_dinner) || allSubs.find(s => s.subscribe_dinner) || null;
-    const bfastSub = activeSubs.find(s => s.subscribe_breakfast) || allSubs.find(s => s.subscribe_breakfast) || null;
 
     const skipsByMeal: Record<string, number> = { Breakfast: 0, Lunch: 0, Dinner: 0 };
     const remainingSkipsByMeal: Record<string, number> = { Breakfast: 0, Lunch: 0, Dinner: 0 };

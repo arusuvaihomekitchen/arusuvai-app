@@ -1,4 +1,5 @@
 import { quantityColumns, quantityJoin } from '@/lib/deliveryQuantity';
+import { optimizeDeliveriesForToday } from '@/lib/routeOptimizer';
 import { NextRequest, NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
@@ -90,7 +91,9 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    return NextResponse.json({ success: true, data: rows, pastUnreturned: pastRes.rows });
+    const optimizedRows = await optimizeDeliveriesForToday(rows, pool);
+
+    return NextResponse.json({ success: true, data: optimizedRows, pastUnreturned: pastRes.rows });
   } catch (err) {
     console.error('[delivery/today]', err);
     return NextResponse.json<ApiResponse>({ success: false, error: 'Server error' }, { status: 500 });

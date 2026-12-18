@@ -1012,6 +1012,72 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         </div>
       </div>
 
+      {/* All Subscriptions Added (Full History) */}
+      <div style={{ ...cardStyle, marginBottom: 20 }}>
+        <h3 style={cardTitleStyle}>📋 All Subscriptions Added ({data.subscriptions?.length || 0})</h3>
+        {(!data.subscriptions || data.subscriptions.length === 0) ? (
+          <div style={emptyLogStyle}>No subscriptions added for this client yet.</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {data.subscriptions.map((s: any) => {
+              const mealsList = [
+                s.subscribe_breakfast ? `Breakfast${Number(s.breakfast_qty || 1) > 1 ? ` ×${s.breakfast_qty}` : ''}` : null,
+                s.subscribe_lunch ? `Lunch${Number(s.lunch_qty || 1) > 1 ? ` ×${s.lunch_qty}` : ''}` : null,
+                s.subscribe_dinner ? `Dinner${Number(s.dinner_qty || 1) > 1 ? ` ×${s.dinner_qty}` : ''}` : null,
+              ].filter(Boolean).join(', ');
+              const isAct = s.status === 'active' && String(s.end_date || '').slice(0, 10) >= todayStr;
+              const isExp = s.status === 'expired' || (s.status === 'active' && String(s.end_date || '').slice(0, 10) < todayStr);
+              const badgeLabel = s.status === 'cancelled' ? 'Cancelled' : isAct ? 'Active' : isExp ? 'Expired' : s.status;
+              const badgeBg = s.status === 'cancelled' ? '#F3F4F6' : isAct ? '#DCFCE7' : '#FEE2E2';
+              const badgeColor = s.status === 'cancelled' ? '#4B5563' : isAct ? '#166534' : '#991B1B';
+              return (
+                <div key={s.id} style={{ ...logItemStyle, flexWrap: 'wrap', gap: 10 }}>
+                  <div>
+                    <div style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span>{mealsList || 'Meal Plan'}</span>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: '#4B5563' }}>({s.type || 'Monthly'})</span>
+                      <span style={{ padding: '2px 8px', borderRadius: 999, fontSize: 10.5, fontWeight: 800, background: badgeBg, color: badgeColor }}>
+                        {badgeLabel}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--color-text-muted)', marginTop: 3 }}>
+                      ₹{Number(s.amount || 0).toLocaleString('en-IN')} ·{' '}
+                      {new Date(s.start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })} –{' '}
+                      {new Date(s.end_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                      {s.created_at ? ` · Added ${new Date(s.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : ''}
+                    </div>
+                    {s.notes && (
+                      <div style={{ fontSize: 11, color: 'var(--color-text-light)', marginTop: 2 }}>
+                        📝 {s.notes}
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerEdit();
+                        handleSelectSubToEdit(s.id);
+                      }}
+                      style={{ background: 'white', border: '1px solid #CBD5E1', color: '#334155', borderRadius: 7, padding: '4px 9px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      ✏️ Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSubToDelete(s)}
+                      style={{ background: 'white', border: '1px solid #FCA5A5', color: '#DC2626', borderRadius: 7, padding: '4px 9px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      🗑️ Delete
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {/* Payments & Admin Proof Section */}
       <div style={cardStyle}>
         <h3 style={cardTitleStyle}>💳 Payments &amp; Proof (Admin Only)</h3>
