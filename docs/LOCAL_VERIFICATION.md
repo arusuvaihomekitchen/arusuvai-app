@@ -54,3 +54,7 @@ The optional browser script checks Chromium and WebKit when installed at 390px a
 ## Latest verification result
 
 The approved changes passed 48 unit/integration tests (0 failures, 0 skips, 0 TODOs), TypeScript checking and a Next.js production build against the disposable backend. Chromium checks passed at 390px and 1440px, including both Excel downloads and the customer lock → admin release → customer edit flow, with no detected document overflow or uncaught page errors. WebKit was not installed and remains unverified. Existing middleware deprecation and jose Edge-runtime build warnings remain; the build succeeded. These results do not establish the deployed schema or live deployment status.
+
+## Future-plan home-page regression
+
+Future-only meals show their start date instead of a Scheduled card under Today’s Meals. Placeholders require active per-meal coverage with boxes due today; genuine delivery records for today remain visible. Active lunch with future dinner, start-today boundaries and overlapping dinner plans are covered by `tests/isolated/clientHomeChecks.mjs` at 390px and 1440px. The meal picker ignores late responses for previously selected dates; the browser test intentionally delays today’s response until after tomorrow’s options. All 48 unit/integration tests, both Chromium viewport runs, TypeScript and the production build passed. This change requires no SQL migration. WebKit remains unavailable locally.

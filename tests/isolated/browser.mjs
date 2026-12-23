@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import ExcelJS from 'exceljs';
 import { fixture } from './context.mjs';
 import { customer } from './seed.mjs';
+import { checkClientHome } from './clientHomeChecks.mjs';
 const require=createRequire(import.meta.url);
 const {chromium,webkit}=require(process.env.ARUSUVAI_PLAYWRIGHT_MODULE);
 const f=await fixture();
@@ -109,9 +110,17 @@ try {
    const requests=(await f.db.query("SELECT * FROM plan_skip_requests WHERE client_id=$1",[s.id])).rows;
    assert.equal(requests.length,1);assert.equal(requests[0].skip_qty,1);
    assert.ok((await ctx.request.post('/api/auth/login',{data:{username:s.phone,password:'fixture'}})).ok());
-   await p.goto('/client');
+   // Delay today's response so it arrives after tomorrow's options. The
+   // selected date and admin lock must survive that late response.
+   const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
+   const isTodayMealURL=url=>url.origin===new URL(f.baseURL).origin && url.pathname==='/api/client/meal-choice' && url.searchParams.get('date')===today;
+   await ctx.route(isTodayMealURL,async route=>{const response=await route.fetch();await wait(750);await route.fulfill({response});});
+   const startedToday=p.waitForRequest(r=>isTodayMealURL(new URL(r.url())));
+   const lateToday=p.waitForResponse(r=>isTodayMealURL(new URL(r.url())));
+   await p.goto('/client');await startedToday;
    const nextDateLabel=new Date(`${s.start}T12:00:00+05:30`).toLocaleDateString('en-IN',{day:'numeric',month:'short',timeZone:'Asia/Kolkata'});
    await p.getByRole('button',{name:new RegExp(`^(Tomorrow|Mon|Tue|Wed|Thu|Fri|Sat), ${nextDateLabel}$`)}).click();
+   await lateToday;await p.waitForLoadState('networkidle');
    await visible(p.getByText('🔒 Admin has set this meal. Contact the kitchen to change it.',{exact:true}));
    assert.equal(await p.getByRole('button',{name:'Switch to Standard Meal',exact:true}).count(),0);
    await noOverflow(p,'customer override lock');
@@ -144,8 +153,10 @@ try {
    await p.goto('/menu');await visible(p.getByText('Weekly Menu',{exact:true}));await noOverflow(p,'weekly menu');
    await p.screenshot({path:join(out,`${engine}-${width}-menu.png`),fullPage:true});
    assert.deepEqual(errors,[],`${engine} ${width}: runtime errors`);
-   results.push({engine,width,checks:['profile rice save','partial payment and reopen','rice filter','filtered and full Excel downloads','admin override lock/release and customer edit','admin plan skip','customer plan history','weekly menu','no page overflow','no runtime errors']});
+   results.push({engine,width,checks:['profile rice save','partial payment and reopen','rice filter','filtered and full Excel downloads','admin override lock/release and customer edit','late today response cannot overwrite tomorrow','admin plan skip','customer plan history','weekly menu','no page overflow','no runtime errors']});
    await ctx.close();
+   const homeChecks=await checkClientHome({f,browser,engine,width,out});
+   results.push({engine,width,homeChecks});
   }} finally {await browser.close();}
  }
  console.log(JSON.stringify(results,null,2));

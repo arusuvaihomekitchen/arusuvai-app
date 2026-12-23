@@ -31,6 +31,8 @@
   "meal.notAvailable": "Not Available",
   "meal.pending": "Pending",
   "meal.assigned": "Assigned",
+  "meal.startsOn": "{{meal}} starts on {{date}}.",
+  "meal.noneToday": "No meals scheduled for today.",
   "meal.todaysMeals": "Today's Meals",
   "skip.title": "Skip a Meal",
   "skip.subtitle": "Choose a date, meal, plan and number of boxes. Your request takes effect after admin approval.",

@@ -54,6 +54,7 @@ export default function ClientMealControls() {
 
   const [selectedDate, setSelectedDate] = useState(todayIso);
   const didAutoPickDate = useRef(false);
+  const mealRequestVersion = useRef(0);
   const [weekday, setWeekday] = useState('');
   const [effectiveDiet, setEffectiveDiet] = useState<'Veg' | 'Non-Veg'>('Veg');
   const [meals, setMeals] = useState<MealOptionRow[]>([]);
@@ -82,11 +83,13 @@ export default function ClientMealControls() {
   });
 
   const loadMealOptions = useCallback(async (dateStr: string, preserveMessage = false) => {
+    const requestVersion = ++mealRequestVersion.current;
     setLoadingMeals(true);
     if (!preserveMessage) setMealMsg(null);
     try {
       const res = await fetch(`/api/client/meal-choice?date=${dateStr}`, { cache: 'no-store' });
       const json = await res.json();
+      if (requestVersion !== mealRequestVersion.current) return;
       if (json.success && json.data) {
         const fetchedMeals: MealOptionRow[] = json.data.meals ?? [];
         if (
@@ -105,12 +108,13 @@ export default function ClientMealControls() {
         setMeals(fetchedMeals);
       }
     } finally {
-      setLoadingMeals(false);
+      if (requestVersion === mealRequestVersion.current) setLoadingMeals(false);
     }
   }, [todayIso, nextServiceIso]);
 
   useEffect(() => {
     loadMealOptions(selectedDate);
+    return () => { mealRequestVersion.current++; };
   }, [selectedDate, loadMealOptions]);
 
   useEffect(() => {

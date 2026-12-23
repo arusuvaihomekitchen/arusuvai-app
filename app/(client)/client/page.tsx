@@ -129,7 +129,21 @@ export default function ClientHomePage() {
   const breakfast = deliveries.find((d) => d.meal_type === 'Breakfast');
   const lunch  = deliveries.find((d) => d.meal_type === 'Lunch');
   const dinner = deliveries.find((d) => d.meal_type === 'Dinner');
-
+  const mealRows = [
+    { meal: 'Breakfast' as const, delivery: breakfast, label: t('meal.breakfast'), icon: '🍳', time: '8:00 – 9:00 AM' },
+    { meal: 'Lunch' as const, delivery: lunch, label: t('meal.lunch'), icon: '🍱', time: '12:00 – 1:00 PM' },
+    { meal: 'Dinner' as const, delivery: dinner, label: t('meal.dinner'), icon: '🌙', time: '7:00 – 8:00 PM' },
+  ];
+  // Meal flags also include future plans. Only today's coverage may create a
+  // Scheduled placeholder; retain genuine delivery records for today.
+  const todayMeals = mealRows.filter(({ meal, delivery }) => {
+    const summary = sub?.meal_summaries?.[meal];
+    return !!delivery || (summary?.status === 'active' && summary.quantity > 0);
+  });
+  const upcomingMeals = mealRows.flatMap(row => {
+    const summary = sub?.meal_summaries?.[row.meal];
+    return summary?.status === 'not_started' && summary.start ? [{ ...row, start: summary.start }] : [];
+  });
 
 
   return (
@@ -256,28 +270,28 @@ export default function ClientHomePage() {
       {/* Today's meals */}
       {(!isExpired && sub) && (
         <>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-            <h2 style={{ fontSize: 16, fontWeight: 800, color: 'var(--color-text)', fontFamily: 'Georgia, serif' }}>
-              {t('meal.todaysMeals')}
-            </h2>
-            <span style={{ fontSize: 11, color: 'var(--color-text-light)', fontWeight: 600 }}>
-              {formatToday()}
-            </span>
-          </div>
+          <section aria-label={t('meal.todaysMeals')}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+              <h2 style={{ fontSize: 16, fontWeight: 800, color: 'var(--color-text)', fontFamily: 'Georgia, serif' }}>
+                {t('meal.todaysMeals')}
+              </h2>
+              <span style={{ fontSize: 11, color: 'var(--color-text-light)', fontWeight: 600 }}>
+                {formatToday()}
+              </span>
+            </div>
 
-          {[
-            { delivery: breakfast, label: t('meal.breakfast'), icon: '🍳', time: '8:00 – 9:00 AM', active: sub?.subscribe_breakfast === true },
-            { delivery: lunch,     label: t('meal.lunch'),     icon: '🍱', time: '12:00 – 1:00 PM', active: sub?.subscribe_lunch !== false },
-            { delivery: dinner,    label: t('meal.dinner'),    icon: '🌙', time: '7:00 – 8:00 PM', active: sub?.subscribe_dinner !== false },
-          ].filter(item => item.active).map(({ delivery, label, icon, time }) => (
-            <MealCard
-              key={label}
-              label={label}
-              icon={icon}
-              time={time}
-              delivery={delivery}
-            />
-          ))}
+            {todayMeals.map(({ delivery, label, icon, time }) => (
+              <MealCard key={label} label={label} icon={icon} time={time} delivery={delivery} />
+            ))}
+            {upcomingMeals.map(({ meal, label, start }) => (
+              <p key={meal} style={{ fontSize: 12.5, color: 'var(--color-text-muted)', margin: '0 0 14px', lineHeight: 1.5 }}>
+                {t('meal.startsOn', { meal: label, date: formatDate(start) })}
+              </p>
+            ))}
+            {todayMeals.length === 0 && upcomingMeals.length === 0 && (
+              <p style={{ fontSize: 12.5, color: 'var(--color-text-muted)', margin: '0 0 14px' }}>{t('meal.noneToday')}</p>
+            )}
+          </section>
 
           <ClientMealControls />
         </>
