@@ -1,6 +1,7 @@
 import { planQuantities, quantityColumns, quantityJoin } from '@/lib/deliveryQuantity';
 import pool from '@/lib/db';
 import { getWeekdayNameIST, resolveEffectiveDiet } from '@/lib/mealCutoff';
+import { todayIST } from '@/lib/dateUtils';
 import type { BoxReturnStatus, DietSchedule, MealChoice } from '@/types';
 
 export interface EnrichedTodayDelivery {
@@ -12,6 +13,7 @@ export interface EnrichedTodayDelivery {
   pincode: string;
   gmap_link: string | null;
   diet_preference: string;
+  rice_quantity: number | null;
   diet_schedule: DietSchedule;
   diet_override: string | null;
   effective_diet: 'Veg' | 'Non-Veg';
@@ -24,6 +26,7 @@ export interface EnrichedTodayDelivery {
   skip_request_id: string | null;
   skip_status: string | null;
   skip_req_id: string | null;
+  plan_skip_requests: { id: string; skip_qty: number; status: 'pending' | 'approved'; plan_start: string; plan_end: string; plan_type: string; plan_number: number }[];
   assigned_at: string | null;
   delivered_at: string | null;
   delivery_note: string | null;
@@ -83,7 +86,7 @@ export async function syncAndFetchTodayDeliveries(date: string, skipSync = false
   if (weekday === 'Sunday') return [];
 
   // Both Today's List and its GET export must respect local read-only mode.
-  const sync = skipSync || process.env.READ_ONLY_MODE === 'true'
+  const sync = skipSync || date < todayIST() || process.env.READ_ONLY_MODE === 'true'
     ? Promise.resolve()
     : syncDeliveries(date);
 
@@ -97,11 +100,18 @@ export async function syncAndFetchTodayDeliveries(date: string, skipSync = false
               u.pincode,
               u.gmap_link,
               u.diet_preference,
+              u.rice_quantity,
               u.diet_schedule,
               u.delivery_note as delivery_note_client,
               dp.name as delivery_person_name,
               sr.status as skip_status,
               sr.id as skip_req_id,
+              COALESCE((SELECT json_agg(json_build_object('id', ps.id, 'skip_qty', ps.skip_qty, 'status', ps.status,
+                'plan_start', s.start_date, 'plan_end', s.end_date, 'plan_type', s.type,
+                'plan_number', (SELECT COUNT(*)::int + 1 FROM subscriptions earlier WHERE earlier.client_id=s.client_id
+                  AND (earlier.created_at, earlier.id) < (s.created_at, s.id))) ORDER BY ps.requested_at)
+                FROM plan_skip_requests ps JOIN subscriptions s ON s.id=ps.subscription_id
+                WHERE ps.client_id=dd.client_id AND ps.date=dd.date AND ps.meal_type=dd.meal_type AND ps.status IN ('pending','approved')), '[]'::json) AS plan_skip_requests,
               cms.meal_choice as sel_meal_choice,
               cms.is_admin_override as sel_admin_override
        FROM daily_deliveries dd

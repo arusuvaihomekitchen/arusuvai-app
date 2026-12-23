@@ -13,6 +13,8 @@ export default function AdminPricingPage() {
   const [editing, setEditing] = useState<string | null>(null);
   const [editVal, setEditVal] = useState('');
   const [editPin, setEditPin] = useState('');
+  const [editLocation, setEditLocation] = useState('');
+  const [error, setError] = useState('');
   const [newLoc, setNewLoc] = useState('');
   const [newPin, setNewPin] = useState('');
   const [newCharge, setNewCharge] = useState('');
@@ -27,7 +29,7 @@ export default function AdminPricingPage() {
     const unsub = swrFetch('/api/admin/pricing', (json) => {
       setFares(json.data ?? []);
       setLoading(false);
-    }, { bypassCache });
+    }, { bypassCache, onError: () => { setLoading(false); setError('Could not load delivery pricing. Please retry.'); } });
     return unsub;
   };
 
@@ -67,29 +69,51 @@ export default function AdminPricingPage() {
 
   async function save(location: string, charge: string, pincode: string) {
     setSaving(true);
-    await fetch('/api/admin/pricing', {
+    setError('');
+    try {
+    const response = await fetch('/api/admin/pricing', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ location, charge: parseFloat(charge), pincode }),
+      body: JSON.stringify({ originalLocation: location, location: editLocation.trim(), charge: charge.trim() === '' ? null : Number(charge), pincode }),
     });
+    const result = await response.json();
+    if (!response.ok || !result.success) throw new Error(result.error || 'Could not save the area.');
     invalidateCache('/api/admin/pricing');
     setEditing(null);
-    setSaving(false);
     load(true);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not save the area.'); }
+    finally { setSaving(false); }
   }
 
   async function addNew() {
-    if (!newLoc.trim() || !newCharge) return;
+    if (!newLoc.trim() || !newCharge.trim()) { setError('Enter an area name and a monthly charge.'); return; }
     setSaving(true);
-    await fetch('/api/admin/pricing', {
+    setError('');
+    try {
+    const response = await fetch('/api/admin/pricing', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ location: newLoc.trim(), charge: parseFloat(newCharge), pincode: newPin.trim() || null }),
+      body: JSON.stringify({ location: newLoc.trim(), charge: Number(newCharge), pincode: newPin.trim() || null }),
     });
+    const result = await response.json();
+    if (!response.ok || !result.success) throw new Error(result.error || 'Could not add the area.');
     invalidateCache('/api/admin/pricing');
     setNewLoc(''); setNewPin(''); setNewCharge('');
-    setSaving(false);
     load(true);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not add the area.'); }
+    finally { setSaving(false); }
+  }
+
+  async function remove(location: string) {
+    if (!confirm(`Remove ${location} from delivery areas? Existing customer records will remain.`)) return;
+    setSaving(true); setError('');
+    try {
+      const response = await fetch('/api/admin/pricing', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ location }) });
+      const result = await response.json();
+      if (!response.ok || !result.success) throw new Error(result.error || 'Could not remove the area.');
+      invalidateCache('/api/admin/pricing'); load(true);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not remove the area.'); }
+    finally { setSaving(false); }
   }
 
   return (
@@ -105,6 +129,7 @@ export default function AdminPricingPage() {
         <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 14 }}>
           Monthly delivery fee shown per area (enter 0 for Free Delivery).
         </div>
+        {error && <p role="alert" style={{ color: '#991b1b' }}>{error} <button type="button" onClick={() => { setError(''); load(true); }}>Retry</button></p>}
 
         {loading ? (
           <div style={{ textAlign: 'center', padding: 24, color: 'var(--color-text-light)' }}>Loading…</div>
@@ -112,7 +137,7 @@ export default function AdminPricingPage() {
           <>
             {fares.map((f) => (
               <div key={f.location} style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8,
                 padding: '11px 14px',
                 background: editing === f.location ? 'var(--color-primary-light)' : 'var(--color-bg)',
                 border: editing === f.location ? '1px solid #A8D4A8' : '1px solid transparent',
@@ -122,9 +147,9 @@ export default function AdminPricingPage() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{ fontSize: 16 }}>📍</span>
                   <div>
-                    <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text)' }}>{f.location}</span>
+                    {editing === f.location ? <input aria-label="Area name" value={editLocation} onChange={e => setEditLocation(e.target.value)} style={{ width: 150, padding: 6 }} /> : <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text)' }}>{f.location}</span>}
                     {f.pincode && (
-                      <span style={{ fontSize: 11, color: 'var(--color-text-muted)', marginLeft: 6 }}>({f.pincode})</span>
+                      <span style={{ fontSize: 11, color: 'var(--color-text-muted)', marginLeft: 6, whiteSpace: 'nowrap' }}>({f.pincode})</span>
                     )}
                   </div>
                 </div>
@@ -182,11 +207,12 @@ export default function AdminPricingPage() {
                         </span>
                       )}
                       <button
-                        onClick={() => { setEditing(f.location); setEditVal(String(f.charge)); setEditPin(f.pincode || ''); }}
+                        onClick={() => { setEditing(f.location); setEditLocation(f.location); setEditVal(String(f.charge)); setEditPin(f.pincode || ''); }}
                         style={editBtnStyle}
                       >
                         Edit
                       </button>
+                      <button type="button" disabled={saving} onClick={() => void remove(f.location)} style={cancelBtnStyle}>Delete</button>
                     </>
                   )}
                 </div>

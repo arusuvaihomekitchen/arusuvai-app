@@ -1,9 +1,11 @@
+import { usableMapLink, MAP_PIN_ERROR } from '@/lib/mapLocation';
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import bcrypt from 'bcryptjs';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
-import { todayIST as getTodayIST, getCurrentActiveSubscriptions } from '@/lib/dateUtils';
+import { adjustPaymentCycle, PaymentReviewRequired } from '@/lib/paymentCycles';
+import { todayIST as getTodayIST, getCurrentActiveSubscriptions, isMealPlanCurrent, summarizeMealPlans } from '@/lib/dateUtils';
 import type { ApiResponse } from '@/types';
 
 export async function GET(
@@ -20,7 +22,7 @@ export async function GET(
 
     // Fetch user
     const userRes = await pool.query(
-      `SELECT id, name, phone_number, location, pincode, gmap_link, delivery_note, diet_preference, diet_schedule, is_active, created_at FROM users WHERE id = $1 AND role = 'client'`,
+      `SELECT id, name, phone_number, location, pincode, gmap_link, delivery_note, diet_preference, diet_schedule, rice_quantity, is_active, created_at FROM users WHERE id = $1 AND role = 'client'`,
       [id]
     );
 
@@ -36,10 +38,11 @@ export async function GET(
         [id]
       ),
       pool.query(
-        `SELECT meal_type, date, COUNT(*) as count
-         FROM skip_requests
-         WHERE client_id = $1 AND status = 'approved'
-         GROUP BY meal_type, date`,
+        `SELECT meal_type, date, 1::int AS count, NULL::varchar AS subscription_id, NULL::integer AS skip_qty
+         FROM skip_requests WHERE client_id = $1 AND status = 'approved'
+         UNION ALL
+         SELECT meal_type, date, 1::int, subscription_id, skip_qty
+         FROM plan_skip_requests WHERE client_id = $1 AND status = 'approved'`,
         [id]
       ),
       pool.query(
@@ -56,7 +59,7 @@ export async function GET(
         [id]
       ),
       pool.query(
-        `SELECT id, month, year, amount, status, settled_at, payment_method,
+        `SELECT id, month, year, amount, paid_amount, paid_amount_unverified, status, settled_at, payment_method,
                 payment_reference, payment_notes, (proof_image IS NOT NULL) AS has_proof
          FROM payments WHERE client_id = $1 ORDER BY year DESC, month DESC`,
         [id]
@@ -66,13 +69,13 @@ export async function GET(
     const todayIST = getTodayIST();
     const currentSubs = getCurrentActiveSubscriptions(allSubs, countsRes.rows, todayIST);
 
-    const lunchSub = currentSubs.find(s => s.subscribe_lunch) || allSubs.find(s => s.subscribe_lunch && s.status === 'active') || allSubs.find(s => s.subscribe_lunch) || null;
-    const dinnerSub = currentSubs.find(s => s.subscribe_dinner) || allSubs.find(s => s.subscribe_dinner && s.status === 'active') || allSubs.find(s => s.subscribe_dinner) || null;
-    const bfastSub = currentSubs.find(s => s.subscribe_breakfast) || allSubs.find(s => s.subscribe_breakfast && s.status === 'active') || allSubs.find(s => s.subscribe_breakfast) || null;
+    const lunchSub = currentSubs.find(s => isMealPlanCurrent(s, 'Lunch', countsRes.rows, todayIST)) || allSubs.find(s => s.subscribe_lunch && s.status === 'active') || allSubs.find(s => s.subscribe_lunch) || null;
+    const dinnerSub = currentSubs.find(s => isMealPlanCurrent(s, 'Dinner', countsRes.rows, todayIST)) || allSubs.find(s => s.subscribe_dinner && s.status === 'active') || allSubs.find(s => s.subscribe_dinner) || null;
+    const bfastSub = currentSubs.find(s => isMealPlanCurrent(s, 'Breakfast', countsRes.rows, todayIST)) || allSubs.find(s => s.subscribe_breakfast && s.status === 'active') || allSubs.find(s => s.subscribe_breakfast) || null;
 
-    const activeLunchSubs = currentSubs.filter(s => s.subscribe_lunch);
-    const activeDinnerSubs = currentSubs.filter(s => s.subscribe_dinner);
-    const activeBfastSubs = currentSubs.filter(s => s.subscribe_breakfast);
+    const activeLunchSubs = currentSubs.filter(s => isMealPlanCurrent(s, 'Lunch', countsRes.rows, todayIST));
+    const activeDinnerSubs = currentSubs.filter(s => isMealPlanCurrent(s, 'Dinner', countsRes.rows, todayIST));
+    const activeBfastSubs = currentSubs.filter(s => isMealPlanCurrent(s, 'Breakfast', countsRes.rows, todayIST));
 
     const latestActiveSub = currentSubs[0] || allSubs.find(s => s.status === 'active');
     const subscription = latestActiveSub || allSubs[0] || null;
@@ -103,7 +106,8 @@ export async function GET(
       data: {
         client: user,
         subscription,
-        subscriptions: allSubs,
+        subscriptions: allSubs.map(s => ({ ...s, is_current: currentSubs.some(current => current.id === s.id) })),
+        meal_summaries: summarizeMealPlans(allSubs, countsRes.rows, todayIST),
         total_active_amount: totalActiveAmount,
         lunch_sub: lunchSub,
         dinner_sub: dinnerSub,
@@ -137,6 +141,9 @@ export async function PATCH(
     const { id } = await params;
     const body = await req.json();
     const { name, phone_number, location, pincode, gmap_link, password, delivery_note, diet_preference, diet_schedule, is_active, sub_amount, start_date, end_date, sub_status, subscribe_lunch, subscribe_dinner, subscribe_breakfast, lunch_qty, dinner_qty, breakfast_qty } = body;
+    if (body.rice_quantity !== undefined && body.rice_quantity !== null && ![0, 300, 500].includes(body.rice_quantity)) {
+      return NextResponse.json<ApiResponse>({ success: false, error: 'Choose 300 g, 500 g, no rice, or leave unset.' }, { status: 400 });
+    }
     if (pincode !== undefined && !pincode.trim()) {
       return NextResponse.json<ApiResponse>({ success: false, error: 'Pincode is required' }, { status: 400 });
     }
@@ -144,6 +151,19 @@ export async function PATCH(
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
+      const currentUser = await db.query("SELECT id, gmap_link FROM users WHERE id=$1 AND role='client' FOR UPDATE", [id]);
+      if (!currentUser.rowCount) {
+        await db.query('ROLLBACK');
+        return NextResponse.json({ success: false, error: 'Customer not found.' }, { status: 404 });
+      }
+      let mapLink: string | null = null;
+      if (gmap_link !== undefined || is_active === true) {
+        mapLink = await usableMapLink(gmap_link !== undefined ? gmap_link : currentUser.rows[0].gmap_link);
+        if (!mapLink) {
+          await db.query('ROLLBACK');
+          return NextResponse.json({ success: false, error: MAP_PIN_ERROR }, { status: 400 });
+        }
+      }
 
       // Update user fields
       const updates: string[] = [];
@@ -168,13 +188,17 @@ export async function PATCH(
         updates.push(`pincode = $${placeholderIdx++}`);
         values.push(pincode);
       }
-      if (gmap_link !== undefined) {
+      if (gmap_link !== undefined || is_active === true) {
         updates.push(`gmap_link = $${placeholderIdx++}`);
-        values.push(gmap_link);
+        values.push(mapLink);
       }
       if (delivery_note !== undefined) {
         updates.push(`delivery_note = $${placeholderIdx++}`);
         values.push(delivery_note);
+      }
+      if (body.rice_quantity !== undefined) {
+        updates.push(`rice_quantity = $${placeholderIdx++}`);
+        values.push(body.rice_quantity);
       }
       if (diet_preference !== undefined) {
         updates.push(`diet_preference = $${placeholderIdx++}`);
@@ -217,13 +241,52 @@ export async function PATCH(
         }
 
         if (subId) {
+          const previous = await db.query('SELECT * FROM subscriptions WHERE id=$1 AND client_id=$2 FOR UPDATE', [subId, id]);
+          if (!previous.rowCount) {
+            await db.query('ROLLBACK');
+            return NextResponse.json<ApiResponse>({ success: false, error: 'Subscription not found.' }, { status: 404 });
+          }
+          const oldAmount = Number(previous.rows[0].amount || 0);
+          const oldDate = String(previous.rows[0].start_date).slice(0, 10);
+          const newAmount = sub_amount === undefined ? oldAmount : Number(sub_amount);
+          const newDate = start_date === undefined ? oldDate : String(start_date);
+          const newEnd = end_date === undefined ? String(previous.rows[0].end_date).slice(0, 10) : String(end_date);
+          const old = previous.rows[0];
+          const requestedStatus = sub_status ?? body.status;
+          const changesCoverage = newDate !== oldDate || newEnd !== String(old.end_date).slice(0, 10) ||
+            (requestedStatus !== undefined && requestedStatus !== old.status) ||
+            (subscribe_lunch !== undefined && !!subscribe_lunch !== old.subscribe_lunch) ||
+            (subscribe_dinner !== undefined && !!subscribe_dinner !== old.subscribe_dinner) ||
+            (subscribe_breakfast !== undefined && !!subscribe_breakfast !== old.subscribe_breakfast) ||
+            (lunch_qty !== undefined && Number(lunch_qty) !== Number(old.lunch_qty)) ||
+            (dinner_qty !== undefined && Number(dinner_qty) !== Number(old.dinner_qty)) ||
+            (breakfast_qty !== undefined && Number(breakfast_qty) !== Number(old.breakfast_qty));
+          if (changesCoverage) {
+            const requests = await db.query(`SELECT 1 FROM plan_skip_requests WHERE subscription_id=$1 AND status IN ('pending','approved') LIMIT 1`, [subId]);
+            if (requests.rowCount) {
+              await db.query('ROLLBACK');
+              return NextResponse.json<ApiResponse>({ success: false, error: 'This plan has skip requests. Review them before changing its dates or meals.' }, { status: 409 });
+            }
+          }
+          if (!Number.isFinite(newAmount) || newAmount < 0 || !/^\d{4}-\d{2}-\d{2}$/.test(newDate) || !/^\d{4}-\d{2}-\d{2}$/.test(newEnd) || newDate > newEnd) {
+            await db.query('ROLLBACK');
+            return NextResponse.json<ApiResponse>({ success: false, error: 'Enter a valid amount and start date.' }, { status: 400 });
+          }
+          if (newAmount !== oldAmount || oldDate.slice(0, 7) !== newDate.slice(0, 7)) {
+            if (oldDate.slice(0, 7) === newDate.slice(0, 7)) {
+              await adjustPaymentCycle(db, id, oldDate, newAmount - oldAmount, subId);
+            } else {
+              await adjustPaymentCycle(db, id, oldDate, -oldAmount);
+              await adjustPaymentCycle(db, id, newDate, newAmount, subId);
+            }
+          }
           const subUpdates: string[] = [];
           const subValues: any[] = [subId];
           let subPlaceholderIdx = 2;
 
           if (sub_amount !== undefined) {
             subUpdates.push(`amount = $${subPlaceholderIdx++}`);
-            subValues.push(sub_amount ? parseFloat(sub_amount) : null);
+            subValues.push(newAmount);
           }
           if (start_date !== undefined) {
             subUpdates.push(`start_date = $${subPlaceholderIdx++}`);
@@ -278,14 +341,7 @@ export async function PATCH(
           );
 
           // Create payment for the starting month
-          const startDateObj = new Date(start_date);
-          const payId = `${id}-${startDateObj.getFullYear()}-${startDateObj.getMonth() + 1}`;
-          await db.query(
-            `INSERT INTO payments (id, client_id, subscription_id, month, year, amount, status)
-             VALUES ($1, $2, $3, $4, $5, $6, 'unpaid')
-             ON CONFLICT DO NOTHING`,
-            [payId, id, subId, startDateObj.getMonth() + 1, startDateObj.getFullYear(), parseFloat(sub_amount)]
-          );
+          await adjustPaymentCycle(db, id, start_date, Number(sub_amount), subId);
         }
       }
 
@@ -299,6 +355,7 @@ export async function PATCH(
 
     return NextResponse.json<ApiResponse>({ success: true });
   } catch (err: unknown) {
+    if (err instanceof PaymentReviewRequired) return NextResponse.json<ApiResponse>({ success: false, error: err.message }, { status: 409 });
     console.error('[admin/clients/[id] PATCH]', err);
     if ((err as { code?: string }).code === '23505') {
       return NextResponse.json<ApiResponse>({ success: false, error: 'Phone number already registered' }, { status: 409 });

@@ -26,6 +26,7 @@ export async function POST(req: NextRequest) {
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
+      await db.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [client_id]);
       // Range bulk skip mode
       const { start_date, end_date, meal_types } = body;
       if (!start_date || !end_date || !meal_types || !Array.isArray(meal_types) || meal_types.length === 0) {
@@ -46,6 +47,12 @@ export async function POST(req: NextRequest) {
               [client_id, dateStr, meal_type]
             );
             if (['delivered', 'not_available'].includes(existing.rows[0]?.status)) continue;
+            const planRequest = await db.query(`SELECT 1 FROM plan_skip_requests WHERE client_id=$1 AND date=$2
+              AND meal_type=$3 AND status IN ('pending','approved') LIMIT 1`, [client_id, dateStr, meal_type]);
+            if (planRequest.rowCount) {
+              await db.query('ROLLBACK');
+              return NextResponse.json({ success: false, error: `A plan-specific request already exists for ${dateStr}. Review it first.` }, { status: 409 });
+            }
             const skipId = `skip_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
 
             await db.query(

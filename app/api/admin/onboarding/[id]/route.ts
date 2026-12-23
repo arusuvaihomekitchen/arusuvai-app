@@ -1,9 +1,11 @@
+import { usableMapLink, MAP_PIN_ERROR } from '@/lib/mapLocation';
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import bcrypt from 'bcryptjs';
 import { requestedQuantities } from '@/lib/mealQuantities';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
+import { adjustPaymentCycle } from '@/lib/paymentCycles';
 import { addServiceDays, todayIST } from '@/lib/dateUtils';
 import type { ApiResponse } from '@/types';
 
@@ -82,15 +84,24 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       const defaultLoc = [reqRow.address_line, reqRow.location].filter(Boolean).join(', ');
       const fullLocation = (body.location ?? defaultLoc).trim();
       const finalPincode = (body.pincode ?? reqRow.pincode).trim();
-      const finalGmap = body.gmap_link !== undefined ? (body.gmap_link.trim() || null) : (reqRow.gmap_link || null);
+      const finalGmap = await usableMapLink(body.gmap_link !== undefined ? body.gmap_link : reqRow.gmap_link);
+      if (!finalGmap) {
+        await db.query('ROLLBACK');
+        return NextResponse.json({ success: false, error: MAP_PIN_ERROR }, { status: 400 });
+      }
       const finalNote = body.delivery_note !== undefined ? body.delivery_note : (reqRow.delivery_note || '');
       const finalDietPref = body.diet_preference || reqRow.diet_preference || 'Veg';
       const finalDietSched = JSON.stringify(body.diet_schedule ?? reqRow.diet_schedule ?? {});
 
       const existingUser = await db.query(
-        `SELECT id FROM users WHERE phone_number = $1 OR username = $1 LIMIT 1`,
+        `SELECT id, role FROM users WHERE phone_number = $1 OR username = $1 LIMIT 1`,
         [finalPhone]
       );
+
+      if (existingUser.rows[0] && existingUser.rows[0].role !== 'client') {
+        await db.query('ROLLBACK');
+        return NextResponse.json({ success: false, error: 'This phone belongs to a staff account. Use a customer phone number.' }, { status: 409 });
+      }
 
       let userId: string;
       if (existingUser.rows[0]) {
@@ -144,6 +155,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         end_date ||
         addServiceDays(new Date(`${startStr}T12:00:00`), 25).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
       const subAmount = amount != null ? Number(amount) : Number(reqRow.estimated_amount || 0);
+      if (!Number.isFinite(subAmount) || subAmount < 0) {
+        await db.query('ROLLBACK');
+        return NextResponse.json<ApiResponse>({ success: false, error: 'Enter a valid non-negative total.' }, { status: 400 });
+      }
       const subId = `sub_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
       await db.query(
         `INSERT INTO subscriptions (
@@ -169,14 +184,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         ]
       );
 
-      const startDt = new Date(`${startStr}T12:00:00`);
-      const payId = `${userId}-${startDt.getFullYear()}-${startDt.getMonth() + 1}`;
-      await db.query(
-        `INSERT INTO payments (id, client_id, subscription_id, month, year, amount, status)
-         VALUES ($1, $2, $3, $4, $5, $6, 'unpaid')
-         ON CONFLICT (client_id, year, month) DO UPDATE SET amount = COALESCE(payments.amount, 0) + EXCLUDED.amount`,
-        [payId, userId, subId, startDt.getMonth() + 1, startDt.getFullYear(), subAmount]
-      );
+      await adjustPaymentCycle(db, userId, startStr, subAmount, subId);
 
       await db.query(
         `UPDATE onboarding_requests

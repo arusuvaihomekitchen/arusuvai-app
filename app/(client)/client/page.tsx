@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Badge from '@/components/ui/Badge';
 import ClientMealControls from '@/components/client/ClientMealControls';
-import { formatDate, formatToday, getSubscriptionStatus, addServiceDays, countServiceDays } from '@/lib/dateUtils';
+import { formatDate, formatToday, addServiceDays, countServiceDays, type MealPlanSummary, type SubscriptionMeal } from '@/lib/dateUtils';
 import type { Subscription, DailyDelivery } from '@/types';
 import { useTranslation } from '@/i18n';
 
@@ -14,6 +14,7 @@ export default function ClientHomePage() {
     remaining_service_days?: number; 
     skipCounts?: { meal_type: string, count: number }[];
     remainingSkipCounts?: { meal_type: string, count: number }[];
+    meal_summaries?: Record<SubscriptionMeal, MealPlanSummary>;
   }) | null>(null);
   const [deliveries, setDeliveries] = useState<DailyDelivery[]>([]);
   const [history, setHistory] = useState<Record<string, DailyDelivery[]>>({});
@@ -107,7 +108,10 @@ export default function ClientHomePage() {
   const dRemSkips = sub?.remainingSkipCounts?.find(s => s.meal_type === 'Dinner')?.count || 0;
 
   let maxEndDate: Date | null = sub?.end_date ? new Date(sub.end_date) : null;
-  if (sub && maxEndDate) {
+  if (sub?.meal_summaries) {
+    const ends = Object.values(sub.meal_summaries).map(summary => summary.end).filter((end): end is string => !!end).sort();
+    maxEndDate = ends.length ? new Date(`${ends[ends.length - 1]}T12:00:00+05:30`) : null;
+  } else if (sub && maxEndDate) {
     const dates: Date[] = [];
     if (sub.subscribe_breakfast) dates.push(addServiceDays(maxEndDate, bSkips));
     if (sub.subscribe_lunch !== false) dates.push(addServiceDays(maxEndDate, lSkips));
@@ -120,7 +124,7 @@ export default function ClientHomePage() {
 
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  const isExpired = !sub || (maxEndDate ? maxEndDate < today : true);
+  const isExpired = !sub || (sub.meal_summaries ? sub.status === 'expired' || sub.status === 'cancelled' : (maxEndDate ? maxEndDate < today : true));
 
   const breakfast = deliveries.find((d) => d.meal_type === 'Breakfast');
   const lunch  = deliveries.find((d) => d.meal_type === 'Lunch');
@@ -150,7 +154,14 @@ export default function ClientHomePage() {
       ) : sub ? (() => {
           const fromDate = (sub.start_date && new Date(sub.start_date) > today) ? new Date(sub.start_date) : today;
           
-          const getRem = (subscribed: boolean, skips: number, remSkips: number) => {
+          const getRem = (meal: SubscriptionMeal, subscribed: boolean, skips: number, remSkips: number) => {
+            const summary = sub.meal_summaries?.[meal];
+            if (summary) {
+              if (!['active', 'not_started'].includes(summary.status) || !summary.start || !summary.end) return null;
+              const todayString = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+              const from = summary.start > todayString ? summary.start : todayString;
+              return summary.end < from ? 0 : Math.max(0, countServiceDays(new Date(`${from}T12:00:00`), new Date(`${summary.end}T12:00:00`)) - summary.remainingSkips);
+            }
             if (!subscribed || !sub.end_date) return null;
             const end = addServiceDays(new Date(sub.end_date), skips);
             if (end < today) return 0;
@@ -158,9 +169,9 @@ export default function ClientHomePage() {
             return Math.max(0, calDays - remSkips);
           };
 
-          const bRem = getRem(sub?.subscribe_breakfast === true, bSkips, bRemSkips);
-          const lRem = getRem(sub?.subscribe_lunch !== false, lSkips, lRemSkips);
-          const dRem = getRem(sub?.subscribe_dinner !== false, dSkips, dRemSkips);
+          const bRem = getRem('Breakfast', sub?.subscribe_breakfast === true, bSkips, bRemSkips);
+          const lRem = getRem('Lunch', sub?.subscribe_lunch !== false, lSkips, lRemSkips);
+          const dRem = getRem('Dinner', sub?.subscribe_dinner !== false, dSkips, dRemSkips);
 
           const maxRem = Math.max(bRem || 0, lRem || 0, dRem || 0);
 
@@ -186,7 +197,7 @@ export default function ClientHomePage() {
               <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
                 {t('sub.typePlan', { type: sub.type })}
               </span>
-              <Badge variant="active" dot>{t('sub.active')}</Badge>
+              <Badge variant={sub.status === 'not_started' ? 'not_started' : 'active'} dot>{t(sub.status === 'not_started' ? 'sub.notStarted' : 'sub.active')}</Badge>
             </div>
 
             {/* Amount */}

@@ -8,14 +8,16 @@ import Button from '@/components/ui/Button';
 import Modal from '@/components/ui/Modal';
 import WhatsAppReminderButton from '@/components/ui/WhatsAppReminderButton';
 import DietSchedulePicker, { defaultMixSchedule } from '@/components/ui/DietSchedulePicker';
+import { isClientExpiringSoon, EXPIRING_SOON_DAYS } from '@/lib/expiringSoon';
 import { describeMeals } from '@/lib/mealQuantities';
+import { extractCoordsFromLink } from '@/lib/routeOptimizer';
 import QuantityStepper from '@/components/ui/QuantityStepper';
 import NameTitleInput from '@/components/ui/NameTitleInput';
 import MapPickerToggle from '@/components/public/MapPickerToggle';
 import { formatNameWithTitle, splitNameTitle, type NameTitle } from '@/lib/nameTitle';
 import PaymentProofModal, { type PaymentRecord } from '@/components/admin/PaymentProofModal';
 import WhatsAppTemplatesModal from '@/components/admin/WhatsAppTemplatesModal';
-import { countServiceDays, addServiceDays } from '@/lib/dateUtils';
+import { countServiceDays, addServiceDays, type MealPlanSummary, type SubscriptionMeal } from '@/lib/dateUtils';
 import { swrFetch, refreshCache, invalidateCache } from '@/lib/clientCache';
 import type { DietSchedule, OnboardingRequest } from '@/types';
 
@@ -43,6 +45,8 @@ interface ClientRow {
   payment_id?: string;
   payment_status?: string;
   payment_amount?: number;
+  payment_paid_amount?: number;
+  payment_paid_amount_unverified?: boolean;
   payment_month?: number;
   payment_year?: number;
   payment_method?: string;
@@ -69,6 +73,7 @@ interface ClientRow {
   bfast_start?: string;
   bfast_end?: string;
   bfast_status?: string;
+  meal_summaries?: Record<SubscriptionMeal, MealPlanSummary>;
 }
 
 export default function AdminClientsPage() {
@@ -304,6 +309,12 @@ export default function AdminClientsPage() {
 
   function getAdjustedEndDates(c: ClientRow) {
     const dates: Record<string, Date> = {};
+    if (c.meal_summaries) {
+      for (const [meal, summary] of Object.entries(c.meal_summaries)) {
+        if (summary.end) dates[meal] = new Date(`${summary.end}T12:00:00`);
+      }
+      return dates;
+    }
     const baseLunchEnd = c.lunch_end || c.end_date;
     const baseDinnerEnd = c.dinner_end || c.end_date;
     const baseBfastEnd = c.bfast_end || c.end_date;
@@ -324,6 +335,16 @@ export default function AdminClientsPage() {
   }
 
   function remainingDaysPerMeal(c: ClientRow) {
+    if (c.meal_summaries) {
+      const rem: Record<SubscriptionMeal, number | null> = { Lunch: null, Dinner: null, Breakfast: null };
+      for (const meal of ['Breakfast', 'Lunch', 'Dinner'] as const) {
+        const summary = c.meal_summaries[meal];
+        if (!summary.start || !summary.end) continue;
+        const from = summary.start > todayStr ? summary.start : todayStr;
+        rem[meal] = summary.end < from ? 0 : Math.max(0, countServiceDays(new Date(`${from}T12:00:00`), new Date(`${summary.end}T12:00:00`)) - summary.remainingSkips);
+      }
+      return rem;
+    }
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const adjustedDates = getAdjustedEndDates(c);
@@ -364,6 +385,10 @@ export default function AdminClientsPage() {
   }
 
   function getSubStatus(c: ClientRow) {
+    if (c.meal_summaries) {
+      const statuses = Object.values(c.meal_summaries).map(s => s.status);
+      return statuses.includes('active') ? 'active' : statuses.includes('not_started') ? 'not_started' : 'expired';
+    }
     if (!c.end_date && !c.lunch_end && !c.dinner_end) return 'expired';
     const today = new Date(todayStr);
     today.setHours(0,0,0,0);
@@ -380,8 +405,6 @@ export default function AdminClientsPage() {
     return hasActiveMeal ? 'active' : 'expired';
   }
 
-  const EXPIRING_SOON_DAYS = 5;
-
   function remainingDays(c: ClientRow) {
     const perMeal = remainingDaysPerMeal(c);
     const activeValues = [perMeal.Lunch, perMeal.Dinner, perMeal.Breakfast].filter((v): v is number => v !== null);
@@ -390,19 +413,7 @@ export default function AdminClientsPage() {
   }
 
   function isExpiringSoon(c: ClientRow) {
-    if (!c.is_active || getSubStatus(c) !== 'active') return false;
-    const today = new Date(todayStr);
-    today.setHours(0, 0, 0, 0);
-    const adjustedDates = getAdjustedEndDates(c);
-    const perMeal = remainingDaysPerMeal(c);
-    return (['Lunch', 'Dinner', 'Breakfast'] as const).some((meal) => {
-      const days = perMeal[meal];
-      const end = adjustedDates[meal];
-      if (days === null || !end) return false;
-      const endDay = new Date(end);
-      endDay.setHours(0, 0, 0, 0);
-      return endDay >= today && days <= EXPIRING_SOON_DAYS;
-    });
+    return isClientExpiringSoon(c, todayStr);
   }
 
   async function addClient() {
@@ -566,11 +577,11 @@ export default function AdminClientsPage() {
                         target="_blank"
                         rel="noopener noreferrer"
                         style={{
-                          padding: '2px 8px', borderRadius: 999, background: '#DCFCE7', color: '#166534',
-                          border: '1px solid #86EFAC', fontSize: 11, fontWeight: 700, textDecoration: 'none',
+                          padding: '2px 8px', borderRadius: 999, background: extractCoordsFromLink(req.gmap_link) ? '#DCFCE7' : '#FFFBEB', color: extractCoordsFromLink(req.gmap_link) ? '#166534' : '#92400E',
+                          border: '1px solid #D1D5DB', fontSize: 11, fontWeight: 700, textDecoration: 'none',
                         }}
                       >
-                        🗺️ Map Link ✓ (Open)
+                        {extractCoordsFromLink(req.gmap_link) ? '🗺️ Map pin (Open)' : '🗺️ Map link · check pin'}
                       </a>
                     ) : (
                       <span style={{
@@ -719,7 +730,7 @@ export default function AdminClientsPage() {
                 </div>
               </div>
               <div style={{ marginTop: 12 }}>
-                <label style={fieldLabel}>Google Maps Link (Optional)</label>
+                <label style={fieldLabel}>Google Maps Pin *</label>
                 <input placeholder="e.g. https://maps.app.goo.gl/..." value={form.gmap_link} onChange={(e) => setForm(f => ({ ...f, gmap_link: e.target.value }))} style={inputSm} />
                 <MapPickerToggle
                   gmapLink={form.gmap_link}
@@ -998,8 +1009,8 @@ export default function AdminClientsPage() {
               background-color: var(--color-bg) !important;
             }
           `}</style>
-          <div style={{ overflowX: 'auto' }}>
-            <table className="clients-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', minWidth: 700 }}>
+          <div role="region" aria-label="Clients list" tabIndex={0} style={{ overflowX: 'auto' }}>
+            <table className="clients-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
               <thead>
                 <tr style={{ background: 'var(--color-bg)', borderBottom: '1.5px solid var(--color-border)' }}>
                   <th style={{ ...thStyle, width: 50 }}>S.No</th>
@@ -1029,7 +1040,7 @@ export default function AdminClientsPage() {
                     c.subscribe_breakfast === true ? 'Breakfast 🍳' : null,
                     c.subscribe_lunch !== false ? 'Lunch 🍱' : null,
                     c.subscribe_dinner !== false ? 'Dinner 🌙' : null,
-                  ].filter(Boolean).join(' + ') || 'None';
+                  ].filter(Boolean);
 
                   return (
                     <tr key={c.id} style={{ borderBottom: '1px solid var(--color-border)', transition: 'background 0.15s ease' }} className="table-row-hover">
@@ -1043,7 +1054,7 @@ export default function AdminClientsPage() {
                             {c.diet_preference === 'Non-Veg' ? '🔴' : c.diet_preference === 'Mix & Match' ? '🟢🔴' : '🟢'}
                           </span>
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginTop: 2 }}>📞 {c.phone_number || '—'}</div>
+                        <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 2, whiteSpace: 'nowrap' }}>📞 {c.phone_number || '—'}</div>
                       </td>
                       <td style={{ ...tdStyle, color: 'var(--color-text-muted)', fontSize: 13 }}>
                         {c.location || '—'}
@@ -1055,7 +1066,9 @@ export default function AdminClientsPage() {
                         <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text)' }}>
                           {c.sub_amount ? `₹${Number(c.sub_amount).toLocaleString('en-IN')}` : '—'}
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--color-text-light)', marginTop: 2 }}>{meals}</div>
+                        <div style={{ fontSize: 12, color: 'var(--color-text-light)', marginTop: 2 }}>
+                          {meals.length ? meals.map(meal => <div key={meal}>{meal}</div>) : 'None'}
+                        </div>
                       </td>
                       <td style={tdStyle}>
                         {c.payment_id ? (
@@ -1069,6 +1082,8 @@ export default function AdminClientsPage() {
                                   month: c.payment_month || new Date().getMonth() + 1,
                                   year: c.payment_year || new Date().getFullYear(),
                                   amount: c.payment_amount ?? c.sub_amount ?? 0,
+                                  paid_amount: c.payment_paid_amount ?? 0,
+                                  paid_amount_unverified: c.payment_paid_amount_unverified,
                                   status: (c.payment_status === 'paid' ? 'paid' : 'unpaid'),
                                   payment_method: c.payment_method,
                                   payment_reference: c.payment_reference,
@@ -1084,14 +1099,14 @@ export default function AdminClientsPage() {
                               fontWeight: 700,
                               cursor: 'pointer',
                               border: 'none',
-                              background: c.payment_status === 'paid' ? '#DCFCE7' : '#FEE2E2',
-                              color: c.payment_status === 'paid' ? '#166534' : '#991B1B',
+                              background: c.payment_paid_amount_unverified ? '#FEF3C7' : c.payment_status === 'paid' ? '#DCFCE7' : '#FEE2E2',
+                              color: c.payment_paid_amount_unverified ? '#92400E' : c.payment_status === 'paid' ? '#166534' : '#991B1B',
                               display: 'flex',
                               alignItems: 'center',
                               gap: 4,
                             }}
                           >
-                            {c.payment_status === 'paid' ? (c.has_proof ? 'Paid ✓ 📎' : 'Paid ✓') : 'Unpaid ✕'}
+                            {c.payment_paid_amount_unverified ? 'Review payment' : c.payment_status === 'paid' ? (c.has_proof ? 'Paid ✓ 📎' : 'Paid ✓') : Number(c.payment_paid_amount || 0) > 0 ? 'Part paid' : 'Unpaid ✕'}
                           </button>
                         ) : (
                           <span style={{ fontSize: 11, color: 'var(--color-text-light)' }}>—</span>
@@ -1140,7 +1155,7 @@ export default function AdminClientsPage() {
                         )}
                       </td>
                       <td style={{ ...tdStyle, textAlign: 'right' }}>
-                        <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                        <div style={{ display: 'inline-flex', flexDirection: 'column', gap: 6, alignItems: 'flex-end' }}>
                           <WhatsAppReminderButton
                             phone={c.phone_number}
                             label="Remind"
@@ -1375,7 +1390,7 @@ export default function AdminClientsPage() {
               </div>
               <div style={{ gridColumn: '1 / -1' }}>
                 <label style={fieldLabel}>
-                  Google Maps Link {onbEdit.gmap_link ? '✓' : '(Missing)'}
+                  Google Maps Pin * {onbEdit.gmap_link ? '· check location' : '(Missing)'}
                 </label>
                 <input value={onbEdit.gmap_link} onChange={(e) => setOnbEdit(f => ({ ...f, gmap_link: e.target.value }))} style={inputSm} />
                 <MapPickerToggle
@@ -1459,9 +1474,14 @@ export default function AdminClientsPage() {
 
             <div className="price-review">
               <strong>{onbEdit.meal_types.map(meal => `${meal} ×${meal === 'Breakfast' ? onbEdit.breakfast_qty : meal === 'Lunch' ? onbEdit.lunch_qty : onbEdit.dinner_qty}`).join(' · ')}</strong>
-              <div>Entered total ₹{Number(onbEdit.amount || 0).toLocaleString('en-IN')} · {Number(selectedOnb.delivery_charge) > 0 ? `Delivery ₹${selectedOnb.delivery_charge}/month` : 'Free delivery'}</div>
+              <div>Entered total ₹{Number(onbEdit.amount || 0).toLocaleString('en-IN')} · {onbEdit.location !== [selectedOnb.address_line, selectedOnb.location].filter(Boolean).join(', ') || onbEdit.pincode !== (selectedOnb.pincode || '') ? 'Delivery fee needs review after address change' : selectedOnb.delivery_charge == null ? 'Delivery fee needs review' : Number(selectedOnb.delivery_charge) > 0 ? `Delivery ₹${selectedOnb.delivery_charge}/month` : 'Free delivery'}</div>
               Only the entered total will be recorded. Check the delivery fee before activating.
             </div>
+            {clients.some(c => c.phone_number && c.phone_number.trim() === onbEdit.phone_number.trim()) && (
+              <p role="alert" style={{ color: '#92400E', background: '#FFFBEB', padding: 10, borderRadius: 8 }}>
+                This phone number already belongs to a customer. Activating will update that profile and add another subscription. Check for overlapping plans first.
+              </p>
+            )}
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
               <Button type="button" variant="ghost" disabled={reviewingOnb === selectedOnb.id} onClick={() => setSelectedOnb(null)}>
                 Cancel
@@ -1471,6 +1491,8 @@ export default function AdminClientsPage() {
                 variant="primary"
                 loading={reviewingOnb === selectedOnb.id}
                 onClick={() => {
+                  if (clients.some(c => c.phone_number && c.phone_number.trim() === onbEdit.phone_number.trim()) &&
+                      !confirm('This phone number already has a customer profile. Activating will update the profile and add a subscription. Continue?')) return;
                   const { title, ...restOnb } = onbEdit;
                   void handleOnboardingAction(selectedOnb.id, 'approve', {
                     ...restOnb,
@@ -1507,14 +1529,14 @@ const errorStyle: React.CSSProperties = {
   fontWeight: 600, color: '#DC2626', marginBottom: 12,
 };
 const thStyle: React.CSSProperties = {
-  padding: '12px 16px',
-  fontSize: 10,
+  padding: '12px 9px',
+  fontSize: 11,
   fontWeight: 700,
   color: 'var(--color-text-light)',
   textTransform: 'uppercase',
   letterSpacing: '0.06em',
 };
 const tdStyle: React.CSSProperties = {
-  padding: '12px 16px',
+  padding: '12px 9px',
   verticalAlign: 'middle',
 };

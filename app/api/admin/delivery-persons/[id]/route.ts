@@ -59,10 +59,18 @@ export async function DELETE(
 ) {
   try {
     const { id } = await params;
-    await pool.query(
-      `DELETE FROM users WHERE id = $1 AND role = 'delivery_person'`,
-      [id]
-    );
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      const user = await db.query(`UPDATE users SET is_active = false WHERE id = $1 AND role = 'delivery_person' RETURNING id`, [id]);
+      if (!user.rowCount) {
+        await db.query('ROLLBACK');
+        return NextResponse.json({ success: false, error: 'Delivery person not found.' }, { status: 404 });
+      }
+      await db.query(`UPDATE daily_deliveries SET status='pending', delivery_person_id=NULL, assigned_at=NULL WHERE delivery_person_id=$1 AND status='assigned'`, [id]);
+      await db.query('COMMIT');
+    } catch (error) { await db.query('ROLLBACK'); throw error; }
+    finally { db.release(); }
     return NextResponse.json<ApiResponse>({ success: true });
   } catch (err) {
     console.error('[admin/delivery-persons/[id] DELETE]', err);

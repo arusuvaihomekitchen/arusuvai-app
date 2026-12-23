@@ -47,6 +47,12 @@ export async function POST(req: NextRequest) {
         results.push({ client_id: delivery.client_id, status: 'unavailable', reason: `Delivery is already ${delivery.status.replace('_', ' ')}.` });
         continue;
       }
+      const planRequest = await db.query(`SELECT 1 FROM plan_skip_requests WHERE client_id=$1 AND date=$2 AND meal_type=$3
+        AND status IN ('pending','approved') LIMIT 1`, [delivery.client_id, date, meal_type]);
+      if (planRequest.rowCount) {
+        results.push({ client_id: delivery.client_id, status: 'unavailable', reason: 'A plan-specific skip already exists.' });
+        continue;
+      }
 
       const skipId = `skip_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
       const skip = await db.query(

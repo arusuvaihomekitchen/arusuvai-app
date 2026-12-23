@@ -7,6 +7,7 @@ import type { DietSchedule, MealChoice, MealType } from '@/types';
 
 interface MealOptionRow {
   meal_type: MealType;
+  effective_diet: 'Veg' | 'Non-Veg';
   default_items: string[];
   alt_title: string;
   alt_items: string[];
@@ -92,7 +93,7 @@ export default function ClientMealControls() {
           !didAutoPickDate.current &&
           dateStr === todayIso &&
           fetchedMeals.length > 0 &&
-          fetchedMeals.every((m) => !m.can_change)
+          fetchedMeals.every((m) => !m.can_change && !m.is_admin_override)
         ) {
           didAutoPickDate.current = true;
           setSelectedDate(nextServiceIso);
@@ -285,6 +286,7 @@ export default function ClientMealControls() {
                       <span style={{ fontSize: 14.5, fontWeight: 800, color: 'var(--color-text)' }}>
                         {m.meal_type === 'Breakfast' ? '☕' : m.meal_type === 'Lunch' ? '🍱' : '🌙'} {m.meal_type}
                       </span>
+                      <span style={{ fontSize: 12, fontWeight: 700 }}>{m.effective_diet === 'Non-Veg' ? '🔴 Non-Veg' : '🟢 Veg'}</span>
                       {m.is_admin_override && (
                         <span
                           style={{
@@ -327,7 +329,7 @@ export default function ClientMealControls() {
                           color: m.can_change ? '#1E4020' : '#92400E',
                         }}
                       >
-                        {m.can_change ? `Change before ${m.cutoff_label.replace(' IST', '')}` : `🔒 Closed (${m.cutoff_label.replace(' IST', '')})`}
+                        {m.is_admin_override ? '🔒 Set by Admin' : m.can_change ? `Change before ${m.cutoff_label.replace(' IST', '')}` : `🔒 Closed (${m.cutoff_label.replace(' IST', '')})`}
                       </span>
                     ) : (
                       <span
@@ -481,7 +483,7 @@ export default function ClientMealControls() {
                     )}
                   </div>
 
-                  {m.has_alternative && !m.can_change && m.cutoff_reason && (
+                  {!m.can_change && m.cutoff_reason && (
                     <div style={{ marginTop: 8, fontSize: 11.5, fontWeight: 600, color: '#B45309' }}>
                       🔒 {m.cutoff_reason}
                     </div>

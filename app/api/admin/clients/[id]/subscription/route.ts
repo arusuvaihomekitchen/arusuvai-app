@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
+import { adjustPaymentCycle, PaymentReviewRequired } from '@/lib/paymentCycles';
 import type { ApiResponse } from '@/types';
 
 export async function POST(
@@ -25,11 +26,15 @@ export async function POST(
     if (subsToInsert.length === 0) {
       return NextResponse.json<ApiResponse>({ success: false, error: 'No subscription details provided' }, { status: 400 });
     }
+    if (subsToInsert.some(sub => !Number.isFinite(Number(sub.amount)) || Number(sub.amount) < 0 || !sub.start_date || !sub.end_date || sub.start_date > sub.end_date)) {
+      return NextResponse.json<ApiResponse>({ success: false, error: 'Enter a valid non-negative amount and subscription dates.' }, { status: 400 });
+    }
 
     const client = await pool.connect();
     const insertedSubs: any[] = [];
     try {
       await client.query('BEGIN');
+      await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [clientId]);
       for (const sub of subsToInsert) {
         const subId = `sub_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
         const bQty = Math.max(1, parseInt(String(sub.breakfast_qty ?? 1), 10) || 1);
@@ -59,14 +64,7 @@ export async function POST(
         insertedSubs.push(result.rows[0]);
 
         // Create payment for the starting month
-        const startDate = new Date(sub.start_date);
-        const payId = `${clientId}-${startDate.getFullYear()}-${startDate.getMonth() + 1}`;
-        await client.query(
-          `INSERT INTO payments (id, client_id, subscription_id, month, year, amount, status)
-           VALUES ($1, $2, $3, $4, $5, $6, 'unpaid')
-           ON CONFLICT (client_id, year, month) DO UPDATE SET amount = payments.amount + EXCLUDED.amount`,
-          [payId, clientId, subId, startDate.getMonth() + 1, startDate.getFullYear(), sub.amount]
-        );
+        await adjustPaymentCycle(client, clientId, sub.start_date, Number(sub.amount), subId);
       }
       await client.query('COMMIT');
     } catch (e) {
@@ -78,6 +76,7 @@ export async function POST(
 
     return NextResponse.json<ApiResponse>({ success: true, data: insertedSubs }, { status: 201 });
   } catch (err) {
+    if (err instanceof PaymentReviewRequired) return NextResponse.json<ApiResponse>({ success: false, error: err.message }, { status: 409 });
     console.error('[admin/clients/[id]/subscription]', err);
     return NextResponse.json<ApiResponse>({ success: false, error: 'Server error' }, { status: 500 });
   }
@@ -104,10 +103,11 @@ export async function DELETE(
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [clientId]);
 
       // Verify subscription belongs to this client
       const subRes = await client.query(
-        `SELECT * FROM subscriptions WHERE id = $1 AND client_id = $2`,
+        `SELECT * FROM subscriptions WHERE id = $1 AND client_id = $2 FOR UPDATE`,
         [subscriptionId, clientId]
       );
 
@@ -118,22 +118,13 @@ export async function DELETE(
 
       const sub = subRes.rows[0];
 
-      // Clean up or adjust unpaid payment record linked to this subscription
-      const paymentRes = await client.query(
-        `SELECT * FROM payments WHERE subscription_id = $1 AND client_id = $2 AND status = 'unpaid'`,
-        [subscriptionId, clientId]
-      );
-
-      if (paymentRes.rows.length > 0) {
-        for (const p of paymentRes.rows) {
-          const newAmount = Number(p.amount) - Number(sub.amount);
-          if (newAmount <= 0) {
-            await client.query(`DELETE FROM payments WHERE id = $1`, [p.id]);
-          } else {
-            await client.query(`UPDATE payments SET amount = $1, subscription_id = NULL WHERE id = $2`, [newAmount, p.id]);
-          }
-        }
+      const requests = await client.query('SELECT 1 FROM plan_skip_requests WHERE subscription_id=$1 LIMIT 1', [subscriptionId]);
+      if (requests.rowCount) {
+        await client.query('ROLLBACK');
+        return NextResponse.json<ApiResponse>({ success: false, error: 'This plan has skip request history and cannot be deleted.' }, { status: 409 });
       }
+
+      await adjustPaymentCycle(client, clientId, String(sub.start_date).slice(0, 10), -Number(sub.amount || 0));
 
       // Delete the subscription
       await client.query(
@@ -151,6 +142,7 @@ export async function DELETE(
 
     return NextResponse.json<ApiResponse>({ success: true });
   } catch (err) {
+    if (err instanceof PaymentReviewRequired) return NextResponse.json<ApiResponse>({ success: false, error: err.message }, { status: 409 });
     console.error('[admin/clients/[id]/subscription DELETE]', err);
     return NextResponse.json<ApiResponse>({ success: false, error: 'Server error' }, { status: 500 });
   }
@@ -192,6 +184,12 @@ export async function PATCH(
       if (!sub) {
         await db.query('ROLLBACK');
         return NextResponse.json<ApiResponse>({ success: false, error: 'Subscription not found' }, { status: 404 });
+      }
+
+      const requests = await db.query(`SELECT 1 FROM plan_skip_requests WHERE subscription_id=$1 AND meal_type=$2 AND status IN ('pending','approved') LIMIT 1`, [subscription_id, meal_type]);
+      if (requests.rowCount) {
+        await db.query('ROLLBACK');
+        return NextResponse.json<ApiResponse>({ success: false, error: 'This meal has skip requests. Review them before changing the plan.' }, { status: 409 });
       }
 
       const qtyCol = meal_type === 'Breakfast' ? 'breakfast_qty' : meal_type === 'Lunch' ? 'lunch_qty' : 'dinner_qty';

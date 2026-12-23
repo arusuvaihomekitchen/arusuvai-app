@@ -134,6 +134,7 @@ export default function AdminWeeklyMenuPage() {
   async function handleSaveAll() {
     setSaving('all');
     setError(null);
+    try {
     for (const day of DAYS) {
       const key = `${menuType}-${day}-${mealType}`;
       const value = edits[key];
@@ -143,7 +144,7 @@ export default function AdminWeeklyMenuPage() {
         const items = currentItems.split(',').map((s) => s.trim()).filter(Boolean);
         const altTitle = (altTitleEdits[key] ?? getAltTitle(day)).trim();
         const altItems = (altItemEdits[key] ?? getAltItems(day)).split(',').map((s) => s.trim()).filter(Boolean);
-        await fetch('/api/admin/weekly-menu', {
+        const response = await fetch('/api/admin/weekly-menu', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -156,14 +157,20 @@ export default function AdminWeeklyMenuPage() {
             is_veg_override: isVegOverride,
           }),
         });
+        const result = await response.json();
+        if (!response.ok || !result.success) throw new Error(`Could not save ${day}. ${result.error || 'Please retry.'}`);
       }
     }
     invalidateCache('/api/admin/weekly-menu');
     invalidateCache('/api/public/menu');
     load(true);
-    setSaving(null);
     setSaved('all');
     setTimeout(() => setSaved(null), 2000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the menu. Please retry.');
+    } finally {
+      setSaving(null);
+    }
   }
 
   async function handleSaveDate() {

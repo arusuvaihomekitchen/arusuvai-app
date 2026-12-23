@@ -11,17 +11,33 @@ export const DEFAULT_KITCHEN_COORDS: LatLng = {
   lng: 80.2750704,
 };
 
+function validPin(lat: number, lng: number) {
+  return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+}
+
 export function extractCoordsFromLink(link?: string | null): LatLng | null {
   if (!link) return null;
-  const decoded = link.replace(/%2c/gi, ',').replace(/%20/gi, ' ');
-  const placeMatch = decoded.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
-  const rawMatch = placeMatch || decoded.match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
-  if (!rawMatch) return null;
-  const lat = Number(rawMatch[1]);
-  const lng = Number(rawMatch[2]);
-  if (Number.isNaN(lat) || Number.isNaN(lng)) return null;
-  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
-  return { lat, lng };
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(link.trim());
+    if (!/^-?\d+(?:\.\d+)?,\s*-?\d+(?:\.\d+)?$/.test(decoded)) {
+      const url = new URL(link.trim());
+      if (url.protocol !== 'https:' || !/^(?:(?:www|maps)\.)?google\.(?:com|co\.in)$/.test(url.hostname) || url.username || url.password || url.port) return null;
+    }
+  } catch {
+    return null;
+  }
+  // A Google place URL may also contain @lat,lng for the camera, far from the pin.
+  // Never treat a camera center, directions origin or an address as a destination.
+  const explicitDestination = decoded.match(/[?&](?:destination|daddr)=(?:loc:)?(-?\d+(?:\.\d+)?),[ +]*(-?\d+(?:\.\d+)?)(?=[&#( ]|$)/i);
+  if (!explicitDestination && /\/maps\/dir(?:\/|\?)/i.test(decoded)) return null;
+  const match = explicitDestination
+    || decoded.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)(?=!|[/?&#]|$)/)
+    || decoded.match(/(?:^|[?&](?:q|query)=|\/maps\/(?:place|search)\/)(?:loc:)?(-?\d+(?:\.\d+)?),[ +]*(-?\d+(?:\.\d+)?)(?=[/?&#( ]|$)/i);
+  if (!match) return null;
+  const lat = Number(match[1]);
+  const lng = Number(match[2]);
+  return validPin(lat, lng) ? { lat, lng } : null;
 }
 
 export function haversineKm(a: LatLng, b: LatLng): number {
@@ -160,48 +176,26 @@ async function orderClustersRoadNetwork<T>(
   }
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 2000): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+// Only contact known Google short-link hosts. Read the destination from the
+// redirect itself so an unrelated URL never becomes a server-side request.
+export async function expandPin(link: string, signal: AbortSignal): Promise<LatLng | null> {
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function resolveExternalCoords(
-  gmapLink?: string | null,
-  location?: string | null,
-  pincode?: string | null
-): Promise<LatLng | null> {
-  if (gmapLink && /goo\.gl|maps\.app/i.test(gmapLink)) {
-    try {
-      const res = await fetchWithTimeout(gmapLink, { redirect: 'follow' }, 2000);
-      const fromFinal = extractCoordsFromLink(res.url);
-      if (fromFinal) return fromFinal;
-    } catch {
-      // Ignore redirect timeout; fall back to area geocode below
-    }
-  }
-
-  const area = [location, pincode, 'Chennai', 'India'].filter(Boolean).join(', ');
-  if (!area) return null;
-  try {
-    const res = await fetchWithTimeout(
-      `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=${encodeURIComponent(area)}`,
-      { headers: { 'User-Agent': 'ArusuvaiApp/1.0', Accept: 'application/json' } },
-      2000
-    );
-    if (!res.ok) return null;
-    const rows = (await res.json()) as Array<{ lat?: string; lon?: string }>;
-    if (Array.isArray(rows) && rows[0]?.lat && rows[0]?.lon) {
-      const lat = Number(rows[0].lat);
-      const lng = Number(rows[0].lon);
-      if (!Number.isNaN(lat) && !Number.isNaN(lng)) return { lat, lng };
+    let url = new URL(link);
+    for (let hop = 0; hop < 3; hop++) {
+      if (url.protocol !== 'https:' || url.port || url.username || url.password) return null;
+      if (url.hostname !== 'maps.app.goo.gl' &&
+          !(url.hostname === 'goo.gl' && url.pathname.startsWith('/maps/'))) return null;
+      const response = await fetch(url, { redirect: 'manual', signal });
+      const location = response.headers.get('location');
+      await response.body?.cancel();
+      if (!location || response.status < 300 || response.status >= 400) return null;
+      url = new URL(location, url);
+      if (url.protocol === 'https:' && /^(?:(?:www|maps)\.)?google\.(?:com|co\.in)$/.test(url.hostname)) {
+        return extractCoordsFromLink(url.href);
+      }
     }
   } catch {
-    // Ignore geocode network failure
+    // Keep the customer visible for manual navigation if the pin cannot be read.
   }
   return null;
 }
@@ -210,8 +204,6 @@ export interface RouteTarget {
   client_id: string;
   meal_type?: string;
   gmap_link?: string | null;
-  location?: string | null;
-  pincode?: string | null;
 }
 
 export type WithRouteMeta<T> = T & {
@@ -249,41 +241,50 @@ export async function optimizeDeliveriesForToday<T extends RouteTarget>(
       if (parsed) kitchen = parsed;
     }
     if (map.get('client_coords_cache')) {
-      coordsCache = JSON.parse(map.get('client_coords_cache') || '{}');
+      coordsCache = JSON.parse(map.get('client_coords_cache') || '{}') || {};
     }
   } catch {
     // site_settings may not exist in minimal setups; use defaults
   }
 
-  // Resolve client coordinates (instant for pinned links + cached values; capped external lookups)
+  // Older cache entries could be guesses based on a typed address. Reuse
+  // only locations extracted from the same saved pin using the new rules.
   const resolvedByClient = new Map<string, LatLng | null>();
+  const pending = new Map<string, string[]>();
   let cacheDirty = false;
-  let externalLookups = 0;
-
   for (const row of rows) {
     if (resolvedByClient.has(row.client_id)) continue;
-    const direct = extractCoordsFromLink(row.gmap_link);
-    if (direct) {
-      resolvedByClient.set(row.client_id, direct);
-      continue;
-    }
-    const srcKey = `${row.gmap_link || ''}|${row.location || ''}|${row.pincode || ''}`;
+    const link = row.gmap_link?.trim() || '';
+    const direct = extractCoordsFromLink(link);
+    resolvedByClient.set(row.client_id, direct);
+    if (direct || !link) continue;
     const cached = coordsCache[row.client_id];
-    if (cached && cached.src === srcKey) {
+    if (cached?.src === 'pin:v1:' + link && validPin(cached.lat, cached.lng)) {
       resolvedByClient.set(row.client_id, { lat: cached.lat, lng: cached.lng });
       continue;
     }
-    if (externalLookups < 5) {
-      externalLookups++;
-      const found = await resolveExternalCoords(row.gmap_link, row.location, row.pincode);
-      resolvedByClient.set(row.client_id, found);
-      if (found) {
-        coordsCache[row.client_id] = { ...found, src: srcKey };
+    const clients = pending.get(link) || [];
+    clients.push(row.client_id);
+    pending.set(link, clients);
+  }
+
+  // Resolve distinct short links with bounded concurrency and one shared deadline.
+  // A later refresh retries unresolved pins, including those beyond the first five.
+  if (pending.size) {
+    const signal = AbortSignal.timeout(3000);
+    const queue = pending.entries();
+    await Promise.all(Array.from({ length: Math.min(4, pending.size) }, async () => {
+      for (const [link, ids] of queue) {
+        if (signal.aborted) break;
+        const pin = await expandPin(link, signal);
+        if (!pin) continue;
+        for (const id of ids) {
+          resolvedByClient.set(id, pin);
+          coordsCache[id] = { ...pin, src: 'pin:v1:' + link };
+        }
         cacheDirty = true;
       }
-    } else {
-      resolvedByClient.set(row.client_id, null);
-    }
+    }));
   }
 
   if (cacheDirty && process.env.READ_ONLY_MODE !== 'true') {

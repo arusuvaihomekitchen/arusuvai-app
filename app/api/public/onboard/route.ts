@@ -1,6 +1,8 @@
+import { usableMapLink, MAP_PIN_ERROR } from '@/lib/mapLocation';
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { requestedQuantities } from '@/lib/mealQuantities';
+import { findLocationFare } from '@/lib/locationFare';
 import pool from '@/lib/db';
 import type { ApiResponse, DietPreference, DietSchedule, MealType } from '@/types';
 
@@ -74,8 +76,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const mapLink = await usableMapLink(gmap_link);
+    if (!mapLink) return NextResponse.json({ success: false, error: MAP_PIN_ERROR }, { status: 400 });
+
     if (!VALID_DIETS.includes(diet_preference)) {
       return NextResponse.json<ApiResponse>({ success: false, error: 'Invalid food preference.' }, { status: 400 });
+    }
+    if (!/^\d{6}$/.test(pincode.trim())) {
+      return NextResponse.json<ApiResponse>({ success: false, error: 'Enter a valid 6-digit pincode.' }, { status: 400 });
     }
 
     const cleanMeals = Array.isArray(meal_types)
@@ -92,12 +100,9 @@ export async function POST(req: NextRequest) {
 
     // Look up matching delivery charge from location_fares if configured
     const fareRes = await pool.query(
-      `SELECT charge FROM location_fares
-       WHERE LOWER(location) = LOWER($1) OR pincode = $2
-       LIMIT 1`,
-      [location.trim(), pincode.trim()]
+      `SELECT location, pincode, charge FROM location_fares`
     );
-    const deliveryCharge = fareRes.rows[0]?.charge ?? 0;
+    const deliveryCharge = findLocationFare(fareRes.rows, location, pincode)?.charge ?? null;
 
     const id = `onb_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     const result = await pool.query(
@@ -115,7 +120,7 @@ export async function POST(req: NextRequest) {
         location.trim(),
         pincode.trim(),
         address_line.trim() || null,
-        gmap_link.trim() || null,
+        mapLink,
         delivery_note.trim() || null,
         diet_preference,
         JSON.stringify(diet_preference === 'Mix & Match' ? diet_schedule || {} : {}),
@@ -123,7 +128,7 @@ export async function POST(req: NextRequest) {
         package_id || null,
         package_name || null,
         estimated_amount != null ? Number(estimated_amount) : null,
-        Number(deliveryCharge) || 0,
+        deliveryCharge === null ? null : Number(deliveryCharge),
         preferred_start_date || null,
         quantities.breakfast_qty, quantities.lunch_qty, quantities.dinner_qty,
       ]

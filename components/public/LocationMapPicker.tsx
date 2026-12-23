@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
+import { extractCoordsFromLink } from '@/lib/routeOptimizer';
 import 'leaflet/dist/leaflet.css';
 
 interface LocationMapPickerProps {
@@ -13,13 +14,8 @@ interface LocationMapPickerProps {
 const CHENNAI_CENTER: [number, number] = [13.0827, 80.2707];
 
 function parseCoords(link: string): [number, number] | null {
-  const m = link.match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
-  if (!m) return null;
-  const lat = Number(m[1]);
-  const lng = Number(m[2]);
-  if (Number.isNaN(lat) || Number.isNaN(lng)) return null;
-  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
-  return [lat, lng];
+  const pin = extractCoordsFromLink(link);
+  return pin ? [pin.lat, pin.lng] : null;
 }
 
 function buildPinIcon() {
@@ -131,7 +127,13 @@ export default function LocationMapPicker({ gmapLink, areaHint, onSelectLink }: 
   // Sync if user manually pastes coordinates into the URL box
   useEffect(() => {
     const parsed = parseCoords(gmapLink);
-    if (!parsed || !mapRef.current) return;
+    if (!mapRef.current) return;
+    if (!parsed) {
+      markerRef.current?.remove();
+      markerRef.current = null;
+      setCoords(null);
+      return;
+    }
     if (coords && Math.abs(coords[0] - parsed[0]) < 0.00001 && Math.abs(coords[1] - parsed[1]) < 0.00001) {
       return;
     }

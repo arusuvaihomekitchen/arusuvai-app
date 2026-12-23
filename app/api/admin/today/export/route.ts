@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import ExcelJS from 'exceljs';
 import { getSession } from '@/lib/session';
+import { filterTodayRows, validTodayFilters } from '@/lib/todayFilters';
 import { todayIST } from '@/lib/dateUtils';
 import { syncAndFetchTodayDeliveries, type EnrichedTodayDelivery } from '@/lib/todayDeliveries';
 
@@ -31,12 +32,19 @@ export async function GET(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
-    const date = (searchParams.get('date') || todayIST()).slice(0, 10);
+    const date = searchParams.get('date') || todayIST();
+    const scope = searchParams.get('scope') || 'day';
+    const filters = Object.fromEntries(['meal','diet','rice','rider','search','status'].map(key => [key, searchParams.get(key) || '']));
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date
+        || !['day','filtered'].includes(scope) || (scope === 'filtered' && !validTodayFilters(filters))) {
+      return new NextResponse('Choose a valid export date and filters.', { status: 400 });
+    }
     const allRows = await syncAndFetchTodayDeliveries(date);
+    const exportRows = scope === 'filtered' ? filterTodayRows(allRows, filters) : allRows;
 
     // Sort complete list cleanly: Meal -> Veg/Non-Veg -> Location -> Client Name
     const mealOrder: Record<string, number> = { Breakfast: 1, Lunch: 2, Dinner: 3 };
-    const sorted = [...allRows].sort((a, b) => {
+    const sorted = [...exportRows].sort((a, b) => {
       const mDiff = (mealOrder[a.meal_type] || 9) - (mealOrder[b.meal_type] || 9);
       if (mDiff !== 0) return mDiff;
       const dDiff = a.effective_diet.localeCompare(b.effective_diet);
@@ -53,7 +61,7 @@ export async function GET(req: NextRequest) {
     // ------------------------------------------------------------------
     // SHEET 1: Complete Today's List (Admin Master View)
     // ------------------------------------------------------------------
-    const master = wb.addWorksheet("Complete Today's List");
+    const master = wb.addWorksheet(scope === 'filtered' ? 'Filtered List' : "Complete Today's List");
     master.columns = [
       { header: 'Date', key: 'date', width: 13 },
       { header: 'Meal', key: 'meal_type', width: 12 },
@@ -70,9 +78,10 @@ export async function GET(req: NextRequest) {
       { header: 'Delivery Person', key: 'rider', width: 20 },
       { header: 'Box Return Status', key: 'box_return', width: 18 },
       { header: 'Map Link', key: 'gmap', width: 28 },
+      { header: 'Rice Quantity', key: 'rice', width: 16 },
     ];
     styleHeaderRow(master.getRow(1), 'FF2C5E2E');
-    master.autoFilter = 'A1:O1';
+    master.autoFilter = 'A1:P1';
 
     for (const d of sorted) {
       const row = master.addRow({
@@ -94,6 +103,7 @@ export async function GET(req: NextRequest) {
         box_return: d.returned_qty && d.returned_qty < d.meal_qty
           ? `${d.returned_qty} of ${d.meal_qty} returned` : formatBoxStatus(d.box_return_status),
         gmap: d.gmap_link || '',
+        rice: d.rice_quantity == null ? 'Not set' : d.rice_quantity === 0 ? 'No rice' : `${d.rice_quantity} g`,
       });
 
       if (d.box_return_status === 'not_returned') {
@@ -189,9 +199,10 @@ export async function GET(req: NextRequest) {
       { header: 'Delivery Status', key: 'status', width: 15 },
       { header: 'Box Return Status', key: 'box_return', width: 18 },
       { header: 'Map Link', key: 'gmap', width: 28 },
+      { header: 'Rice Quantity', key: 'rice', width: 16 },
     ];
     styleHeaderRow(deliverySheet.getRow(1), 'FF0369A1');
-    deliverySheet.autoFilter = 'A1:M1';
+    deliverySheet.autoFilter = 'A1:N1';
 
     const byRider = [...activeForKitchen].sort((a: EnrichedTodayDelivery, b: EnrichedTodayDelivery) => {
       const rDiff = (a.delivery_person_name || 'ZZZ Unassigned').localeCompare(
@@ -219,6 +230,7 @@ export async function GET(req: NextRequest) {
         box_return: d.returned_qty && d.returned_qty < d.meal_qty
           ? `${d.returned_qty} of ${d.meal_qty} returned` : formatBoxStatus(d.box_return_status),
         gmap: d.gmap_link || '',
+        rice: d.rice_quantity == null ? 'Not set' : d.rice_quantity === 0 ? 'No rice' : `${d.rice_quantity} g`,
       });
       if (d.box_return_status === 'not_returned') {
         row.getCell('box_return').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
@@ -231,7 +243,7 @@ export async function GET(req: NextRequest) {
       status: 200,
       headers: {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        'Content-Disposition': `attachment; filename="arusuvai-todays-list-${date}.xlsx"`,
+        'Content-Disposition': `attachment; filename="arusuvai-${scope === 'filtered' ? 'filtered-list' : 'todays-list'}-${date}.xlsx"`,
         'Cache-Control': 'no-store',
       },
     });

@@ -57,19 +57,19 @@ const DIET_CARDS = [
   },
 ];
 
-function getTodayDayInIST(): DayFull {
+function getTodayDayInIST(): DayFull | null {
   const name = new Date().toLocaleDateString('en-US', {
     weekday: 'long',
     timeZone: 'Asia/Kolkata',
   });
   const match = DAYS.find((d) => d.full === name);
-  return match ? match.full : 'Monday';
+  return match ? match.full : null;
 }
 
 export default function MenuTabs({ menuRows, dateRange }: MenuTabsProps) {
   const todayDayName = getTodayDayInIST();
   const [activeTab, setActiveTab] = useState<'Breakfast' | 'Lunch' | 'Dinner'>('Lunch');
-  const [selectedDay, setSelectedDay] = useState<DayFull>(todayDayName);
+  const [selectedDay, setSelectedDay] = useState<DayFull>(todayDayName ?? 'Monday');
   const fallback = ['Menu not set yet'];
   const isTodaySelected = selectedDay === todayDayName;
 

@@ -13,20 +13,29 @@ export default function ClientHistoryPage() {
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [deliveries, setDeliveries] = useState<DailyDelivery[]>([]);
+  const [planSkips, setPlanSkips] = useState<any[]>([]);
+  const [error, setError] = useState('');
   const [skips, setSkips] = useState<any[]>([]);
   const [payment, setPayment] = useState<Payment | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    const controller = new AbortController();
     setLoading(true);
-    fetch(`/api/client/history?year=${year}&month=${month}`)
-      .then((r) => r.json())
-      .then((d) => {
+    setError('');
+    fetch(`/api/client/history?year=${year}&month=${month}`, { signal: controller.signal })
+      .then(async r => {
+        const d = await r.json();
+        if (!r.ok || !d.success) throw new Error(d.error || 'Could not load history.');
+        if (controller.signal.aborted) return;
         setDeliveries(d.data?.deliveries ?? []);
         setPayment(d.data?.payment ?? null);
         setSkips(d.data?.skips ?? []);
+        setPlanSkips(d.data?.plan_skips ?? []);
       })
-      .finally(() => setLoading(false));
+      .catch(e => { if (!controller.signal.aborted) setError(e.message || 'Could not load history.'); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
   }, [year, month]);
 
   // Build month selector pills — last 6 months
@@ -47,7 +56,7 @@ export default function ClientHistoryPage() {
   // For any skip request that does not have a corresponding daily delivery row, add it as a placeholder
   for (const s of skips) {
     const skipDateStr = s.date.slice(0, 10);
-    if (skipDateStr > todayStr) continue; // Exclude future skip requests from history
+    if (!['pending', 'approved'].includes(s.status) || skipDateStr > todayStr) continue; // Exclude future skip requests from history
     const hasDelivery = deliveries.some(
       (d) => d.date.slice(0, 10) === skipDateStr && d.meal_type === s.meal_type
     );
@@ -125,9 +134,10 @@ export default function ClientHistoryPage() {
         })}
       </div>
 
+      {error && <p role="alert" style={{ color: '#B91C1C' }}>{error}</p>}
       {loading ? (
         <div style={{ textAlign: 'center', padding: 40, color: 'var(--color-text-light)' }}>{t('common.loading')}</div>
-      ) : (
+      ) : error ? null : (
         <>
           {/* Summary card */}
           <div style={{
@@ -150,7 +160,13 @@ export default function ClientHistoryPage() {
                 </Badge>
               )}
             </div>
-            {payment?.settled_at && (
+            {payment && (
+              <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 8 }}>
+                Paid ₹{Number(payment.paid_amount || 0).toLocaleString('en-IN')} · Remaining ₹{Math.max(0, Number(payment.amount || 0) - Number(payment.paid_amount || 0)).toLocaleString('en-IN')}
+                {Number(payment.paid_amount || 0) > Number(payment.amount || 0) && ` · Credit ₹${(Number(payment.paid_amount) - Number(payment.amount || 0)).toLocaleString('en-IN')}`}
+              </div>
+            )}
+            {payment?.settled_at && payment.status === 'paid' && (
               <div style={{ fontSize: 11, color: 'var(--color-text-light)', marginBottom: 10 }}>
                 {t('payment.settledOn', { date: new Date(payment.settled_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) })}
               </div>
@@ -171,6 +187,23 @@ export default function ClientHistoryPage() {
               ))}
             </div>
           </div>
+
+          {planSkips.length > 0 && (
+            <section aria-label="Plan-specific skip history" style={{ marginBottom: 20 }}>
+              <h3 style={{ fontSize: 14, marginBottom: 10 }}>Plan-specific skip history</h3>
+              {planSkips.map(skip => (
+                <div key={skip.id} style={{ background: 'white', border: '1px solid var(--color-border)', borderRadius: 12, padding: 14, marginBottom: 8, overflowWrap: 'anywhere' }}>
+                  <div style={{ fontWeight: 700 }}>Plan #{skip.plan_number} · {getLocalizedMealName(skip.meal_type)} · {skip.skip_qty} {Number(skip.skip_qty) === 1 ? 'box' : 'boxes'}</div>
+                  <div style={{ fontSize: 12, marginTop: 4 }}>{new Date(`${skip.date.slice(0, 10)}T12:00:00+05:30`).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} · {skip.status}</div>
+                  <div style={{ fontSize: 12, marginTop: 4, color: 'var(--color-text-muted)' }}>
+                    {skip.status === 'approved' ? 'Replacement boxes are included in this plan’s schedule.'
+                      : skip.status === 'pending' ? 'Awaiting admin approval; no replacement added yet.'
+                      : 'No replacement boxes are added for this request.'}
+                  </div>
+                </div>
+              ))}
+            </section>
+          )}
 
           {/* Delivery log */}
           {finalMergedList.length > 0 ? (
@@ -243,7 +276,7 @@ export default function ClientHistoryPage() {
             </>
           ) : (
             <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--color-text-light)', fontSize: 14 }}>
-              {t('common.noData')}
+              {t('history.noDeliveries')}
             </div>
           )}
         </>

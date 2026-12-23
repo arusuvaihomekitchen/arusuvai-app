@@ -24,6 +24,7 @@ export interface User {
   gmap_link?: string;
   diet_preference?: DietPreference | string;
   diet_schedule?: DietSchedule;
+  rice_quantity?: number | null;
   delivery_note: string;
   is_active: boolean;
   created_at: string;
@@ -87,6 +88,7 @@ export interface SkipRequest {
 export interface DailyDelivery {
   id: string;
   client_id: string;
+  rice_quantity?: number | null;
   client_name?: string;
   phone_number?: string;
   location?: string;
@@ -154,6 +156,7 @@ export interface Payment {
   month: number;
   year: number;
   amount: number | null;
+  paid_amount?: number | string | null;
   status: PaymentStatus;
   settled_at: string | null;
 }

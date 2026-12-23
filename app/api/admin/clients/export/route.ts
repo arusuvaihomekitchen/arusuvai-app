@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
-import { countServiceDays, addServiceDays } from '@/lib/dateUtils';
+import { isClientExpiringSoon } from '@/lib/expiringSoon';
+import { countServiceDays, addServiceDays, todayIST } from '@/lib/dateUtils';
+import { GET as getClients } from '../route';
 
 function escapeCsv(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return '';
@@ -120,18 +122,21 @@ export async function GET(req: NextRequest) {
        ORDER BY u.name`
     );
 
-    const today = new Date();
+    const today = new Date(`${todayIST()}T12:00:00`);
     today.setHours(0, 0, 0, 0);
 
-    let rows = result.rows;
+    const canonical = await getClients();
+    const canonicalPayload = await canonical.json();
+    if (!canonical.ok || !canonicalPayload.success) throw new Error('Could not load clients for export');
+    const clientById = new Map<string, Record<string, unknown>>(canonicalPayload.data.map((row: { id: string }) => [row.id, row]));
+    let rows = result.rows.map(row => ({ ...row, ...(clientById.get(row.id) || {}) }));
 
     // Apply filtering if requested
     if (searchQuery) {
       rows = rows.filter(r =>
         (r.name || '').toLowerCase().includes(searchQuery) ||
         (r.location || '').toLowerCase().includes(searchQuery) ||
-        (r.pincode || '').toLowerCase().includes(searchQuery) ||
-        (r.phone_number || '').includes(searchQuery)
+        (r.pincode || '').toLowerCase().includes(searchQuery)
       );
     }
 
@@ -175,11 +180,11 @@ export async function GET(req: NextRequest) {
 
       let maxEnd: Date | null = null;
 
-      if (c.subscribe_lunch !== false && baseLunchEnd) {
+      if (c.subscribe_lunch !== false && baseLunchEnd && (!c.meal_summaries || c.meal_summaries.Lunch.end)) {
         const lSkips = parseInt(c.lunch_skips || '0', 10);
-        const lRemSkips = parseInt(c.lunch_rem_skips || '0', 10);
-        const lAdj = addServiceDays(new Date(baseLunchEnd), lSkips);
-        const lStart = c.lunch_start ? new Date(c.lunch_start) : today;
+        const lRemSkips = c.meal_summaries?.Lunch.remainingSkips ?? parseInt(c.lunch_rem_skips || '0', 10);
+        const lAdj = c.meal_summaries ? new Date(`${c.meal_summaries.Lunch.end}T12:00:00`) : addServiceDays(new Date(baseLunchEnd), lSkips);
+        const lStart = c.meal_summaries?.Lunch.start ? new Date(`${c.meal_summaries.Lunch.start}T12:00:00`) : c.lunch_start ? new Date(c.lunch_start) : today;
         const lFrom = lStart > today ? lStart : today;
         const calDays = lAdj < today ? 0 : countServiceDays(lFrom, lAdj);
         const days = Math.max(0, calDays - lRemSkips);
@@ -187,11 +192,11 @@ export async function GET(req: NextRequest) {
         maxEnd = lAdj;
       }
 
-      if (c.subscribe_dinner !== false && baseDinnerEnd) {
+      if (c.subscribe_dinner !== false && baseDinnerEnd && (!c.meal_summaries || c.meal_summaries.Dinner.end)) {
         const dSkips = parseInt(c.dinner_skips || '0', 10);
-        const dRemSkips = parseInt(c.dinner_rem_skips || '0', 10);
-        const dAdj = addServiceDays(new Date(baseDinnerEnd), dSkips);
-        const dStart = c.dinner_start ? new Date(c.dinner_start) : today;
+        const dRemSkips = c.meal_summaries?.Dinner.remainingSkips ?? parseInt(c.dinner_rem_skips || '0', 10);
+        const dAdj = c.meal_summaries ? new Date(`${c.meal_summaries.Dinner.end}T12:00:00`) : addServiceDays(new Date(baseDinnerEnd), dSkips);
+        const dStart = c.meal_summaries?.Dinner.start ? new Date(`${c.meal_summaries.Dinner.start}T12:00:00`) : c.dinner_start ? new Date(c.dinner_start) : today;
         const dFrom = dStart > today ? dStart : today;
         const calDays = dAdj < today ? 0 : countServiceDays(dFrom, dAdj);
         const days = Math.max(0, calDays - dRemSkips);
@@ -199,11 +204,11 @@ export async function GET(req: NextRequest) {
         if (!maxEnd || dAdj.getTime() > maxEnd.getTime()) maxEnd = dAdj;
       }
 
-      if (c.subscribe_breakfast === true && baseBfastEnd) {
+      if (c.subscribe_breakfast === true && baseBfastEnd && (!c.meal_summaries || c.meal_summaries.Breakfast.end)) {
         const bSkips = parseInt(c.breakfast_skips || '0', 10);
-        const bRemSkips = parseInt(c.breakfast_rem_skips || '0', 10);
-        const bAdj = addServiceDays(new Date(baseBfastEnd), bSkips);
-        const bStart = c.bfast_start ? new Date(c.bfast_start) : today;
+        const bRemSkips = c.meal_summaries?.Breakfast.remainingSkips ?? parseInt(c.breakfast_rem_skips || '0', 10);
+        const bAdj = c.meal_summaries ? new Date(`${c.meal_summaries.Breakfast.end}T12:00:00`) : addServiceDays(new Date(baseBfastEnd), bSkips);
+        const bStart = c.meal_summaries?.Breakfast.start ? new Date(`${c.meal_summaries.Breakfast.start}T12:00:00`) : c.bfast_start ? new Date(c.bfast_start) : today;
         const bFrom = bStart > today ? bStart : today;
         const calDays = bAdj < today ? 0 : countServiceDays(bFrom, bAdj);
         const days = Math.max(0, calDays - bRemSkips);
@@ -211,12 +216,16 @@ export async function GET(req: NextRequest) {
         if (!maxEnd || bAdj.getTime() > maxEnd.getTime()) maxEnd = bAdj;
       }
 
-      const isSubActive = maxEnd && maxEnd >= today;
+      const start = new Date(c.start_date || c.lunch_start || c.dinner_start || today);
+      start.setHours(0, 0, 0, 0);
+      const isSubActive = c.meal_summaries ? Object.values(c.meal_summaries as Record<string, { status: string }>).some(summary => summary.status === 'active') : !!maxEnd && maxEnd >= today && start <= today;
       const subStatusDisplay = isSubActive ? 'Active' : (c.end_date ? 'Expired' : 'No Subscription');
 
       if (filterStatus === 'active_sub' && (!c.is_active || !isSubActive)) continue;
       if (filterStatus === 'expired_sub' && (!c.is_active || isSubActive)) continue;
       if (filterStatus === 'deactivated' && c.is_active) continue;
+      if (filterStatus === 'all' && !c.is_active) continue;
+      if (filterStatus === 'expiring_soon' && !isClientExpiringSoon(c, todayIST())) continue;
 
       const meals = [
         c.subscribe_breakfast ? 'Breakfast' : null,

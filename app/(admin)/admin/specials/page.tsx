@@ -82,19 +82,21 @@ export default function AdminSpecialsPage() {
     }
 
     try {
+      let response: Response;
       if (editingId) {
-        await fetch(`/api/admin/specials/${editingId}`, {
+        response = await fetch(`/api/admin/specials/${editingId}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ title, description, price: parseFloat(price), is_active: isActive, available_until: availableUntil || null })
         });
       } else {
-        await fetch(`/api/admin/specials`, {
+        response = await fetch(`/api/admin/specials`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ title, description, price: parseFloat(price), is_active: isActive, available_until: availableUntil || null })
         });
       }
+      if (!response.ok) throw new Error('Could not save special');
       setShowModal(false);
       loadSpecials();
     } catch (err) {

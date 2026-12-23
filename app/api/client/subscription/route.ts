@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { getSession } from '@/lib/session';
-import { countServiceDays, serviceDaysRemaining, addServiceDays, todayIST as getTodayIST, getCurrentActiveSubscriptions } from '@/lib/dateUtils';
+import { countServiceDays, todayIST as getTodayIST, getCurrentActiveSubscriptions, getMealEffectiveEnd, getMealPlanQuantity, isMealPlanCurrent, summarizeMealPlans } from '@/lib/dateUtils';
 import type { ApiResponse, Subscription } from '@/types';
 
 export async function GET() {
@@ -17,10 +17,11 @@ export async function GET() {
         [session.id]
       ),
       pool.query(
-        `SELECT meal_type, date, COUNT(*) as count 
-         FROM skip_requests 
-         WHERE client_id = $1 AND status = 'approved' 
-         GROUP BY meal_type, date`,
+        `SELECT meal_type, date, 1::int AS count, NULL::varchar AS subscription_id, NULL::integer AS skip_qty
+         FROM skip_requests WHERE client_id = $1 AND status = 'approved'
+         UNION ALL
+         SELECT meal_type, date, 1::int, subscription_id, skip_qty
+         FROM plan_skip_requests WHERE client_id = $1 AND status = 'approved'`,
         [session.id]
       ),
     ]);
@@ -32,14 +33,15 @@ export async function GET() {
     const todayIST = getTodayIST();
     const allSubs = result.rows as Subscription[];
     const currentSubs = getCurrentActiveSubscriptions(allSubs, countsRes.rows, todayIST);
+    const mealSummaries = summarizeMealPlans(allSubs, countsRes.rows, todayIST);
     const activeSubs = currentSubs;
     const upcoming = allSubs.filter(s => s.status === 'active' && s.start_date > todayIST)
       .sort((a, b) => a.start_date.localeCompare(b.start_date));
     const primarySub = currentSubs[0] || upcoming[0] || allSubs[0];
 
-    const hasLunch = currentSubs.length > 0 ? currentSubs.some(s => s.subscribe_lunch) : primarySub.subscribe_lunch;
-    const hasDinner = currentSubs.length > 0 ? currentSubs.some(s => s.subscribe_dinner) : primarySub.subscribe_dinner;
-    const hasBfast = currentSubs.length > 0 ? currentSubs.some(s => s.subscribe_breakfast) : primarySub.subscribe_breakfast;
+    const hasLunch = ['active', 'not_started'].includes(mealSummaries.Lunch.status);
+    const hasDinner = ['active', 'not_started'].includes(mealSummaries.Dinner.status);
+    const hasBfast = ['active', 'not_started'].includes(mealSummaries.Breakfast.status);
 
     const earliestStart = currentSubs.length > 0
       ? currentSubs.reduce((min, s) => s.start_date < min ? s.start_date : min, primarySub.start_date)
@@ -54,16 +56,16 @@ export async function GET() {
       ? uniqueCurrentSubs.reduce((sum, s) => sum + Number(s.amount), 0)
       : Number(primarySub.amount);
 
-    const lunchSub = activeSubs.find(s => s.subscribe_lunch) || allSubs.find(s => s.subscribe_lunch) || null;
-    const dinnerSub = activeSubs.find(s => s.subscribe_dinner) || allSubs.find(s => s.subscribe_dinner) || null;
-    const bfastSub = activeSubs.find(s => s.subscribe_breakfast) || allSubs.find(s => s.subscribe_breakfast) || null;
+    const lunchSub = activeSubs.find(s => isMealPlanCurrent(s, 'Lunch', countsRes.rows, todayIST)) || allSubs.find(s => s.subscribe_lunch) || null;
+    const dinnerSub = activeSubs.find(s => isMealPlanCurrent(s, 'Dinner', countsRes.rows, todayIST)) || allSubs.find(s => s.subscribe_dinner) || null;
+    const bfastSub = activeSubs.find(s => isMealPlanCurrent(s, 'Breakfast', countsRes.rows, todayIST)) || allSubs.find(s => s.subscribe_breakfast) || null;
 
     const subQty = (meal: 'Breakfast' | 'Lunch' | 'Dinner', fallbackSub: Subscription | null) => {
       const col = meal === 'Breakfast' ? 'breakfast_qty' : meal === 'Lunch' ? 'lunch_qty' : 'dinner_qty';
       const flag = meal === 'Breakfast' ? 'subscribe_breakfast' : meal === 'Lunch' ? 'subscribe_lunch' : 'subscribe_dinner';
-      const matching = uniqueCurrentSubs.filter((s) => s[flag] && s.end_date >= todayIST);
+      const matching = uniqueCurrentSubs.filter((s) => s[flag] && isMealPlanCurrent(s, meal, countsRes.rows, todayIST));
       if (matching.length > 0) {
-        return matching.reduce((sum, s) => sum + (Number(s[col] ?? 1) || 1), 0);
+        return matching.reduce((sum, s) => sum + getMealPlanQuantity(s, meal, countsRes.rows, todayIST), 0);
       }
       return Number(fallbackSub?.[col] ?? 1) || 1;
     };
@@ -104,45 +106,25 @@ export async function GET() {
     const skipCounts = Object.entries(skipsByMeal).map(([meal_type, count]) => ({ meal_type, count }));
     const remainingSkipCounts = Object.entries(remainingSkipsByMeal).map(([meal_type, count]) => ({ meal_type, count }));
 
-    let maxEndDate = new Date(sub.end_date);
-    if (sub.subscribe_breakfast) {
-      const skips = skipsByMeal['Breakfast'] || 0;
-      const end = addServiceDays(sub.end_date, skips);
-      if (end > maxEndDate) maxEndDate = end;
-    }
-    if (sub.subscribe_lunch) {
-      const skips = skipsByMeal['Lunch'] || 0;
-      const end = addServiceDays(sub.end_date, skips);
-      if (end > maxEndDate) maxEndDate = end;
-    }
-    if (sub.subscribe_dinner) {
-      const skips = skipsByMeal['Dinner'] || 0;
-      const end = addServiceDays(sub.end_date, skips);
-      if (end > maxEndDate) maxEndDate = end;
-    }
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const start = new Date(sub.start_date);
-    let status = 'active';
-    if (today < start) status = 'not_started';
-    else if (today > maxEndDate) status = 'expired';
+    const status = currentSubs.length ? 'active' : upcoming.length ? 'not_started' : 'expired';
 
     const totalServiceDays = countServiceDays(new Date(sub.start_date), new Date(sub.end_date));
-    const calDaysRemaining = serviceDaysRemaining(maxEndDate);
-    const maxRemSkips = Math.max(
-      sub.subscribe_breakfast ? (remainingSkipsByMeal['Breakfast'] || 0) : 0,
-      sub.subscribe_lunch ? (remainingSkipsByMeal['Lunch'] || 0) : 0,
-      sub.subscribe_dinner ? (remainingSkipsByMeal['Dinner'] || 0) : 0
-    );
-    const remainingServiceDays = Math.max(0, calDaysRemaining - maxRemSkips);
+    const remainingServiceDays = Math.max(0, ...Object.values(mealSummaries).map(summary => {
+      if (!summary.start || !summary.end || !['active', 'not_started'].includes(summary.status)) return 0;
+      const from = summary.start > todayIST ? summary.start : todayIST;
+      if (summary.end < from) return 0;
+      return Math.max(0, countServiceDays(new Date(`${from}T12:00:00`), new Date(`${summary.end}T12:00:00`)) - summary.remainingSkips);
+    }));
 
     return NextResponse.json<ApiResponse>({
       success: true,
       data: {
         ...sub,
         status,
-        calendar_end: upcoming.reduce((end, s) => s.end_date > end ? s.end_date : end, latestEnd),
+        calendar_end: allSubs.filter(s => s.status === 'active').flatMap(s =>
+          (['Breakfast', 'Lunch', 'Dinner'] as const).map(meal => getMealEffectiveEnd(s, meal, countsRes.rows)).filter((end): end is string => !!end)
+        ).sort().at(-1) || latestEnd,
+        meal_summaries: mealSummaries,
         total_service_days: totalServiceDays,
         remaining_service_days: remainingServiceDays,
         skipCounts,

@@ -10,6 +10,7 @@ import QuantityStepper from '@/components/ui/QuantityStepper';
 import { defaultQuantities, quantityKeys, describeMeals, type MealQuantities } from '@/lib/mealQuantities';
 import { formatNameWithTitle, type NameTitle } from '@/lib/nameTitle';
 import Button from '@/components/ui/Button';
+import { findLocationFare } from '@/lib/locationFare';
 import type { DietPreference, DietSchedule, MealType } from '@/types';
 
 const LocationMapPicker = dynamic(() => import('@/components/public/LocationMapPicker'), {
@@ -96,11 +97,7 @@ function OnboardFormInner() {
       .finally(() => setLoading(false));
   }, [initialPkgId]);
 
-  const matchedFare = locations.find(
-    (l) =>
-      (pincode.trim() && l.pincode === pincode.trim()) ||
-      (location.trim() && l.location.toLowerCase() === location.trim().toLowerCase())
-  );
+  const matchedFare = findLocationFare(locations, location, pincode);
 
   const selectedPkg = packages.find((p) => p.id === selectedPkgId);
 
@@ -281,7 +278,7 @@ function OnboardFormInner() {
                     const found = locations.find((l) => l.location === e.target.value);
                     if (found) {
                       setLocation(found.location);
-                      if (found.pincode) setPincode(found.pincode);
+                      setPincode(found.pincode && /^\d{6}$/.test(found.pincode) ? found.pincode : '');
                     }
                   }}
                   style={inp}

@@ -10,11 +10,11 @@ export async function GET() {
   try {
     const today = todayIST();
     const result = await pool.query(
-      `SELECT u.*,
+      `SELECT u.id, u.name, u.phone_number, u.username, u.is_active, u.created_at,
          COUNT(dd.id) FILTER (WHERE dd.date = $1 AND dd.status = 'delivered') as delivered_today
        FROM users u
        LEFT JOIN daily_deliveries dd ON dd.delivery_person_id = u.id
-       WHERE u.role = 'delivery_person'
+       WHERE u.role = 'delivery_person' AND u.is_active = true
        GROUP BY u.id
        ORDER BY u.name`,
       [today]

@@ -111,6 +111,130 @@ export interface ApprovedSkipLike {
   meal_type: string;
   date: Date | string;
   count?: string | number;
+  subscription_id?: string | null;
+  skip_qty?: string | number | null;
+}
+
+export type SubscriptionMeal = 'Breakfast' | 'Lunch' | 'Dinner';
+type MealPlan = Pick<Subscription, 'id' | 'start_date' | 'end_date' | 'subscribe_breakfast' | 'subscribe_lunch' | 'subscribe_dinner' | 'breakfast_qty' | 'lunch_qty' | 'dinner_qty'>;
+
+function planSkipAmount(sub: MealPlan, meal: SubscriptionMeal, skips: ApprovedSkipLike[], day: string, scheduled: number): number {
+  const matching = skips.filter(skip => skip.meal_type === meal && toISTDateString(skip.date) === day);
+  if (matching.some(skip => !skip.subscription_id)) return scheduled; // Existing whole-meal request.
+  return Math.min(scheduled, matching.filter(skip => skip.subscription_id === sub.id)
+    .reduce((sum, skip) => sum + Math.max(0, Number(skip.skip_qty) || 0), 0));
+}
+
+function nextServiceDate(day: string): string {
+  const next = new Date(`${day}T12:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  if (next.getUTCDay() === 0) next.setUTCDate(next.getUTCDate() + 1);
+  return next.toISOString().slice(0, 10);
+}
+
+/** Compute the projected end and, optionally, boxes scheduled on one day. */
+function calculateMealPlan(
+  sub: MealPlan, meal: SubscriptionMeal, approvedSkips: ApprovedSkipLike[], beforeDate?: string, requestedDate?: string,
+): { end: string; quantity: number } | null {
+  const enabled = meal === 'Breakfast' ? sub.subscribe_breakfast : meal === 'Lunch' ? sub.subscribe_lunch !== false : sub.subscribe_dinner;
+  if (!enabled || !sub.start_date || !sub.end_date) return null;
+  const start = toISTDateString(sub.start_date);
+  const baseEnd = toISTDateString(sub.end_date);
+  if (!start || !baseEnd) return null;
+  const qtyKey = meal === 'Breakfast' ? 'breakfast_qty' : meal === 'Lunch' ? 'lunch_qty' : 'dinner_qty';
+  const daily = Math.max(1, Number(sub[qtyKey]) || 1);
+  const days = [...new Set(approvedSkips.filter(skip => skip.meal_type === meal && (!skip.subscription_id || skip.subscription_id === sub.id))
+    .map(skip => toISTDateString(skip.date)).filter(day => day >= start && (!beforeDate || day < beforeDate)))].sort();
+  let owed = 0;
+  for (const day of days) {
+    if (day > baseEnd) break;
+    if (new Date(`${day}T12:00:00Z`).getUTCDay() !== 0) owed += planSkipAmount(sub, meal, approvedSkips, day, daily);
+  }
+  let end = baseEnd;
+  let quantity = requestedDate && requestedDate >= start && requestedDate <= baseEnd && new Date(`${requestedDate}T12:00:00Z`).getUTCDay() !== 0 ? daily : 0;
+  while (owed > 0) {
+    const day = nextServiceDate(end);
+    const scheduled = Math.min(daily, owed);
+    if (requestedDate === day) quantity = scheduled;
+    const skipped = !beforeDate || day < beforeDate ? planSkipAmount(sub, meal, approvedSkips, day, scheduled) : 0;
+    owed -= scheduled - skipped;
+    end = day;
+  }
+  return { end, quantity };
+}
+
+/** Project the final service date from approved whole or plan-specific box skips. */
+export function getMealEffectiveEnd(
+  sub: MealPlan,
+  meal: SubscriptionMeal,
+  approvedSkips: ApprovedSkipLike[],
+  beforeDate?: string,
+): string | null {
+  return calculateMealPlan(sub, meal, approvedSkips, beforeDate)?.end ?? null;
+}
+
+export function getMealPlanQuantity(sub: MealPlan, meal: SubscriptionMeal, skips: ApprovedSkipLike[], date: string): number {
+  return calculateMealPlan(sub, meal, skips, date, date)?.quantity ?? 0;
+}
+
+export function isMealPlanCurrent(
+  sub: Subscription, meal: SubscriptionMeal, approvedSkips: ApprovedSkipLike[], todayStr: string = todayIST(),
+): boolean {
+  if (sub.status !== 'active' || toISTDateString(sub.start_date) > todayStr) return false;
+  // On Sundays a plan can be active even though no box is delivered that day.
+  const end = getMealEffectiveEnd(sub, meal, approvedSkips, todayStr);
+  return end !== null && end >= todayStr;
+}
+
+export interface MealPlanSummary {
+  status: 'active' | 'not_started' | 'expired' | 'none';
+  start: string | null;
+  end: string | null;
+  extensionDays: number;
+  remainingSkips: number;
+  quantity: number;
+}
+
+/** One shared meal summary for customer and admin displays. */
+export function summarizeMealPlans(
+  subs: Subscription[], approvedSkips: ApprovedSkipLike[], todayStr: string = todayIST(),
+): Record<SubscriptionMeal, MealPlanSummary> {
+  const summaries = {} as Record<SubscriptionMeal, MealPlanSummary>;
+  for (const meal of ['Breakfast', 'Lunch', 'Dinner'] as const) {
+    const available = subs.filter(s => s.status === 'active' && getMealEffectiveEnd(s, meal, approvedSkips) !== null);
+    const current = available.filter(s => isMealPlanCurrent(s, meal, approvedSkips, todayStr));
+    const upcoming = available.filter(s => toISTDateString(s.start_date) > todayStr);
+    const fallback = available.filter(s => toISTDateString(s.start_date) <= todayStr)
+      .sort((a, b) => (getMealEffectiveEnd(b, meal, approvedSkips) || '').localeCompare(getMealEffectiveEnd(a, meal, approvedSkips) || ''));
+    const chosen = current.length ? current : upcoming.length ? upcoming : fallback.slice(0, 1);
+    const ends = chosen.map(s => getMealEffectiveEnd(s, meal, approvedSkips) || '').filter(Boolean).sort();
+    const starts = chosen.map(s => toISTDateString(s.start_date)).sort();
+    const end = ends.at(-1) || null;
+    const longest = chosen.find(s => getMealEffectiveEnd(s, meal, approvedSkips) === end);
+    let extensionDays = 0;
+    if (longest && end) {
+      const afterBase = new Date(`${toISTDateString(longest.end_date)}T12:00:00`);
+      afterBase.setDate(afterBase.getDate() + 1);
+      const finalDate = new Date(`${end}T12:00:00`);
+      if (afterBase <= finalDate) extensionDays = countServiceDays(afterBase, finalDate);
+    }
+    const futureDays = new Set(approvedSkips.filter(skip => {
+      const day = toISTDateString(skip.date);
+      if (skip.meal_type !== meal || day < todayStr || new Date(`${day}T12:00:00Z`).getUTCDay() === 0) return false;
+      const scheduled = chosen.reduce((sum, plan) => sum + getMealPlanQuantity(plan, meal, approvedSkips, day), 0);
+      const skipped = chosen.reduce((sum, plan) => sum + planSkipAmount(plan, meal, approvedSkips, day, getMealPlanQuantity(plan, meal, approvedSkips, day)), 0);
+      return scheduled > 0 && scheduled === skipped;
+    }).map(skip => toISTDateString(skip.date)));
+    summaries[meal] = {
+      status: current.length ? 'active' : upcoming.length ? 'not_started' : available.length ? 'expired' : 'none',
+      start: starts[0] || null,
+      end,
+      extensionDays,
+      remainingSkips: futureDays.size,
+      quantity: current.reduce((sum, plan) => sum + getMealPlanQuantity(plan, meal, approvedSkips, todayStr), 0),
+    };
+  }
+  return summaries;
 }
 
 /**
@@ -125,33 +249,8 @@ export function getCurrentActiveSubscriptions<T extends Subscription>(
 ): T[] {
   return subs.filter((s) => {
     if (s.status !== 'active' || !s.start_date || !s.end_date) return false;
-    const startStr = toISTDateString(s.start_date);
-    const endStr = toISTDateString(s.end_date);
-    if (!endStr || startStr > todayStr) return false;
-    if (endStr >= todayStr) return true;
-
-    const enabledMeals: string[] = [];
-    if (s.subscribe_breakfast) enabledMeals.push('Breakfast');
-    if (s.subscribe_lunch !== false) enabledMeals.push('Lunch');
-    if (s.subscribe_dinner) enabledMeals.push('Dinner');
-
-    let maxSkipDays = 0;
-    for (const meal of enabledMeals) {
-      let mealSkips = 0;
-      for (const sk of approvedSkips) {
-        if (sk.meal_type !== meal) continue;
-        const skStr = toISTDateString(sk.date);
-        if (skStr >= startStr) {
-          mealSkips += parseInt(String(sk.count ?? 1), 10) || 0;
-        }
-      }
-      if (mealSkips > maxSkipDays) maxSkipDays = mealSkips;
-    }
-
-    if (maxSkipDays === 0) return false;
-    const baseNoon = new Date(`${endStr}T12:00:00+05:30`);
-    const adjEnd = addServiceDays(baseNoon, maxSkipDays);
-    return toISTDateString(adjEnd) >= todayStr;
+    return (['Breakfast', 'Lunch', 'Dinner'] as const)
+      .some(meal => isMealPlanCurrent(s, meal, approvedSkips, todayStr));
   });
 }
 

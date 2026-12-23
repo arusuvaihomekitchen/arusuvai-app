@@ -34,8 +34,7 @@ export async function GET(req: NextRequest) {
          ORDER BY
            CASE d.box_return_status WHEN 'not_returned' THEN 1 WHEN 'pending' THEN 2 ELSE 3 END,
            d.date DESC,
-           d.meal_type ASC
-         LIMIT 300`
+           d.meal_type ASC`
       ),
       pool.query(
         `SELECT

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import BoxCount from '@/components/ui/BoxCount';
 import QuantityStepper from '@/components/ui/QuantityStepper';
@@ -30,6 +30,7 @@ type RiderDelivery = DailyDelivery & {
   delivery_note_client?: string;
   skip_status?: string;
   skip_req_id?: string;
+  has_pending_skip?: boolean;
   selected_meal_label?: string;
   returned_qty?: number | null;
   meal_qty?: number;
@@ -38,6 +39,18 @@ type RiderDelivery = DailyDelivery & {
   route_stop_group_size?: number;
   route_coords?: { lat: number; lng: number } | null;
 };
+
+function RiderPhone({ number }: { number?: string | null }) {
+  const digits = number?.replace(/\D/g, '');
+  if (!digits) return null;
+  const dial = number?.trim().startsWith('+') ? '+' + digits : digits;
+  return (
+    <a href={`tel:${dial}`} aria-label={`Call ${number}`}
+      style={{ color: '#1D4ED8', fontSize: 14, fontWeight: 700, textDecoration: 'underline', textUnderlineOffset: 3 }}>
+      📞 {number}
+    </a>
+  );
+}
 
 function formatShortDate(iso: string) {
   return new Date(`${String(iso).slice(0, 10)}T12:00:00+05:30`).toLocaleDateString('en-IN', {
@@ -69,6 +82,8 @@ export default function DeliveryTodayPage() {
   const [boxDrafts, setBoxDrafts] = useState<Record<string, BoxReturnStatus>>({});
   const [mealTab, setMealTab] = useState<MealTab>('Lunch');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const requestVersion = useRef(0);
   const [updating, setUpdating] = useState<string | null>(null);
   const [personName, setPersonName] = useState('');
   const [signingOut, setSigningOut] = useState(false);
@@ -82,13 +97,23 @@ export default function DeliveryTodayPage() {
   } | null>(null);
 
   const load = useCallback(async () => {
+    const version = ++requestVersion.current;
     setLoading(true);
-    const res = await fetch(`/api/delivery/today?date=${date}`, { cache: 'no-store' });
-    if (res.status === 401) { router.push('/login'); return; }
-    const data = await res.json();
-    setDeliveries(data.data ?? []);
-    setPastUnreturned(data.pastUnreturned ?? []);
-    setLoading(false);
+    setLoadError('');
+    try {
+      const res = await fetch(`/api/delivery/today?date=${date}`, { cache: 'no-store' });
+      if (version !== requestVersion.current) return;
+      if (res.status === 401) { router.push('/login'); return; }
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error('Unable to load deliveries');
+      if (version !== requestVersion.current) return;
+      setDeliveries(data.data ?? []);
+      setPastUnreturned(data.pastUnreturned ?? []);
+    } catch {
+      if (version === requestVersion.current) setLoadError('Could not load deliveries. Please try again.');
+    } finally {
+      if (version === requestVersion.current) setLoading(false);
+    }
   }, [router, date]);
 
   useEffect(() => { load(); }, [load]);
@@ -198,6 +223,7 @@ export default function DeliveryTodayPage() {
   const filtered   = deliveries.filter((d) => d.meal_type === mealTab);
   const toDeliver  = filtered.filter((d) => d.status === 'assigned');
   const routes = buildMultiStopRouteUrls(toDeliver);
+  const missingPins = toDeliver.filter(d => !d.route_coords).length;
   const done       = filtered.filter((d) => ['delivered', 'not_available'].includes(d.status));
   const bfastCount = deliveries.filter((d) => d.meal_type === 'Breakfast').length;
   const lunchCount = deliveries.filter((d) => d.meal_type === 'Lunch').length;
@@ -326,8 +352,14 @@ export default function DeliveryTodayPage() {
                     fontSize: 11, fontWeight: 700, color: 'var(--color-text-muted)',
                     textTransform: 'uppercase', letterSpacing: '0.08em',
                   }}>
-                    To Deliver — {toDeliver.length} remaining (Route Order)
+                    To Deliver — {toDeliver.length} remaining
                   </div>
+                  {missingPins > 0 && (
+                    <div role="status" style={{ width: '100%', background: '#FFFBEB', color: '#854D0E', fontSize: 13, padding: 10, borderRadius: 10 }}>
+                      <strong>{missingPins} {missingPins === 1 ? 'delivery needs' : 'deliveries need'} a map pin.</strong>
+                      {' '}Only numbered stops are in the route. Ask the admin to update the remaining saved map pins.
+                    </div>
+                  )}
                   {routes.length > 0 && (
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       {routes.map((routeLink) => (
@@ -352,11 +384,13 @@ export default function DeliveryTodayPage() {
         <section>
         {loading ? (
           <div style={{ textAlign: 'center', padding: 40, color: 'var(--color-text-light)' }}>Loading your list…</div>
+        ) : loadError ? (
+          <div role="alert" style={{ textAlign: 'center', padding: 40 }}>{loadError} <button type="button" onClick={() => void load()}>Retry</button></div>
         ) : (
           <>
             {toDeliver.length > 0 && (
               <>
-                {toDeliver.map((d, idx) => (
+                {toDeliver.map((d) => (
                   <div key={d.id} style={{
                     background: 'white', border: '1.5px solid var(--color-border)',
                     borderRadius: 14, padding: 14, marginBottom: 8,
@@ -393,7 +427,12 @@ export default function DeliveryTodayPage() {
                             <Badge variant="pending">Skip Pending</Badge>
                           )}
                         </div>
-                        <div style={{ fontSize: 13, color: 'var(--color-text-muted)', marginTop: 2 }}>📞 {d.phone_number}</div>
+                        <RiderPhone number={d.phone_number} />
+                        {!d.route_coords && (
+                          <p style={{ color: '#92400E', fontSize: 13, fontWeight: 700, margin: '4px 0' }}>
+                            Outside route · {d.gmap_link ? 'Ask admin to update the saved map pin.' : 'No map pin. Ask admin to add one before routing.'}
+                          </p>
+                        )}
                         <div style={{ fontSize: 12, color: 'var(--color-text-light)', marginTop: 2, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                           📍 {d.location}
                           {d.gmap_link && (
@@ -404,14 +443,14 @@ export default function DeliveryTodayPage() {
                         </div>
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4, flexShrink: 0 }}>
-                        <div style={{
+                        {d.route_stop_number != null && <div style={{
                           minWidth: 32, height: 32, padding: '0 6px',
                           background: 'var(--color-primary-light)', borderRadius: 8,
                           display: 'flex', alignItems: 'center', justifyContent: 'center',
                           color: 'var(--color-primary)', fontWeight: 900, fontSize: 15,
                         }}>
-                          #{d.route_stop_number ?? idx + 1}
-                        </div>
+                          #{d.route_stop_number}
+                        </div>}
                         {(d.route_stop_group_size ?? 1) > 1 && (
                           <span style={{
                             fontSize: 9.5, fontWeight: 800, padding: '2px 6px', borderRadius: 999,
@@ -489,10 +528,11 @@ export default function DeliveryTodayPage() {
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', gap: 8 }}>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      {d.has_pending_skip && <div role="status" style={{ width: '100%', fontSize: 12, color: '#92400E' }}>Skip request awaiting admin review.</div>}
                       <button
                         onClick={() => { setReturnedCount(0); setConfirmDeliveryTarget(d); }}
-                        disabled={updating === d.id}
+                        disabled={updating === d.id || d.has_pending_skip}
                         style={{
                           flex: 2, padding: '11px',
                           background: updating === d.id ? '#8FA48F' : 'var(--color-primary)',
@@ -504,7 +544,7 @@ export default function DeliveryTodayPage() {
                       </button>
                       <button
                         onClick={() => markStatus(d.id, 'not_available', d.box_return_status)}
-                        disabled={updating === d.id}
+                        disabled={updating === d.id || d.has_pending_skip}
                         style={{
                           flex: 1, padding: '11px',
                           background: 'white', color: 'var(--color-accent-dark)',
@@ -542,11 +582,7 @@ export default function DeliveryTodayPage() {
                         {d.client_name} · <span style={{ fontSize: 11, fontWeight: 600 }}>{d.meal_choice === 'alternative' ? `🔄 ${d.selected_meal_label || 'Alternative'}` : '🍱 Default'}</span>
                       </div>
                       <div style={{ fontSize: 11.5, color: 'var(--color-text-muted)', marginTop: 3, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                        {d.phone_number && (
-                          <a href={`tel:${d.phone_number}`} style={{ color: '#1D4ED8', fontWeight: 700, textDecoration: 'none' }}>
-                            📞 {d.phone_number}
-                          </a>
-                        )}
+                        <RiderPhone number={d.phone_number} />
                         <span>📍 {d.location}</span>
                         {d.gmap_link && (
                           <a
@@ -632,7 +668,7 @@ export default function DeliveryTodayPage() {
                   fontSize: 11, fontWeight: 800, color: '#991B1B',
                   textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 10,
                 }}>
-                  📦 Past Unreturned Boxes to Collect ({standalonePastGroups.reduce((s, g) => s + g.items.length, 0)})
+                  📦 Past Unreturned Boxes to Collect ({standalonePastGroups.reduce((s, g) => s + g.items.reduce((total, item) => total + item.outstanding, 0), 0)})
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   {standalonePastGroups.map((grp) => (
@@ -645,7 +681,7 @@ export default function DeliveryTodayPage() {
                           {grp.client_name}
                         </div>
                         <div style={{ fontSize: 11.5, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                          {grp.phone_number ? `📞 ${grp.phone_number}` : ''} {grp.location ? `· 📍 ${grp.location}` : ''}
+                          <RiderPhone number={grp.phone_number} /> {grp.location ? `📍 ${grp.location}` : ''}
                         </div>
                       </div>
                       <PastUnreturnedList

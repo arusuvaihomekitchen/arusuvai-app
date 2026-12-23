@@ -12,6 +12,7 @@ import type { BoxReturnStatus, DailyDelivery, MealChoice } from '@/types';
 type TodayRow = DailyDelivery & {
   skip_req_id?: string;
   skip_status?: string;
+  plan_skip_requests?: { id: string; skip_qty: number; status: 'pending' | 'approved'; plan_start: string; plan_end: string; plan_type: string; plan_number: number }[];
   effective_diet?: 'Veg' | 'Non-Veg' | string;
   has_alternative?: boolean;
   alt_title?: string;
@@ -21,6 +22,7 @@ type TodayRow = DailyDelivery & {
   returned_qty?: number | null;
   meal_qty_override: number | null;
 };
+import { filterTodayRows, hasPendingRequest } from '@/lib/todayFilters';
 import { swrFetch, refreshCache, invalidateCache } from '@/lib/clientCache';
 
 function dateStr(d: Date) {
@@ -99,7 +101,7 @@ export default function AdminTodayPage() {
       });
       const json = await response.json();
       if (!response.ok || !json.success) throw new Error();
-      setBulkMessage(`${mealTab} · ${date} · ${json.data.skippedCount} deliveries skipped.`);
+      setBulkMessage(`${mealTab} · ${date} · ${json.data.skippedCount} deliveries skipped.${json.data.blockedCount ? ` ${json.data.blockedCount} need plan requests reviewed first.` : ''}`);
       refreshDeliveries({ skipChanged: true });
     } catch {
       setBulkMessage('Could not confirm the holiday skip. Refresh the list and try again.');
@@ -151,6 +153,20 @@ export default function AdminTodayPage() {
     refreshDeliveries();
   }
 
+  async function reviewPlanSkip(id: string, status: 'approved' | 'rejected' | 'cancelled') {
+    if (status === 'cancelled' && !confirm('Undo this plan skip and restore its boxes?')) return;
+    try {
+      const res = await fetch(`/api/admin/plan-skip-requests/${encodeURIComponent(id)}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }),
+      });
+      const result = await res.json();
+      if (!res.ok || !result.success) throw new Error(result.error || 'Could not review the request.');
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Could not review the request.');
+    }
+    refreshDeliveries({ skipChanged: true });
+  }
+
   async function bulkAssign() {
     if (!assignPerson || selected.size === 0) return;
     await fetch('/api/admin/assign', {
@@ -167,15 +183,20 @@ export default function AdminTodayPage() {
   const [listFilter, setListFilter] = useState<'all' | 'unassigned' | 'assigned' | 'delivered' | 'skipped' | 'pending_skips' | 'unreturned_boxes'>('all');
   const [filterPerson, setFilterPerson] = useState<string>('all');
   const [dietFilter, setDietFilter] = useState<string>('all');
+  const [riceFilter, setRiceFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  async function overrideMealChoice(deliveryId: string, mealChoice: MealChoice) {
-    await fetch(`/api/admin/deliveries/${deliveryId}/meal-choice`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ meal_choice: mealChoice }),
-    });
-    refreshDeliveries();
+  async function overrideMealChoice(deliveryId: string, mealChoice?: MealChoice) {
+    try {
+      const response = await fetch(`/api/admin/deliveries/${deliveryId}/meal-choice`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(mealChoice ? { meal_choice: mealChoice } : { action: 'release' }),
+      });
+      const json = await response.json();
+      if (!response.ok || !json.success) throw new Error(json.error || 'Could not update the meal.');
+      refreshDeliveries();
+    } catch (error) { setBulkMessage(error instanceof Error ? error.message : 'Could not update the meal.'); }
   }
 
   async function updateBoxReturnStatus(deliveryId: string, boxReturnStatus: BoxReturnStatus) {
@@ -187,28 +208,14 @@ export default function AdminTodayPage() {
     refreshDeliveries();
   }
 
-  const baseFiltered = deliveries.filter((d) => d.meal_type === mealTab);
-
-  const getRowDiet = (d: TodayRow) => d.effective_diet || d.diet_override || (d.diet_preference === 'Non-Veg' ? 'Non-Veg' : 'Veg');
-
-  const dietFiltered = dietFilter === 'all'
-    ? baseFiltered
-    : baseFiltered.filter(d => getRowDiet(d) === dietFilter);
-
-  const personFiltered = filterPerson === 'all'
-    ? dietFiltered 
-    : dietFiltered.filter(d => d.delivery_person_id === filterPerson);
-
-  const q = searchQuery.trim().toLowerCase();
-  const filtered = !q
-    ? personFiltered
-    : personFiltered.filter((d) =>
-        (d.client_name || '').toLowerCase().includes(q) ||
-        (d.phone_number || '').toLowerCase().includes(q) ||
-        (d.location || '').toLowerCase().includes(q) ||
-        (d.pincode || '').toLowerCase().includes(q) ||
-        (d.delivery_person_name || '').toLowerCase().includes(q)
-      );
+  const baseFiltered = filterTodayRows(deliveries, { meal: mealTab });
+  const dietFiltered = filterTodayRows(baseFiltered, { diet: dietFilter });
+  const riceFiltered = filterTodayRows(dietFiltered, { rice: riceFilter });
+  const personFiltered = filterTodayRows(riceFiltered, { rider: filterPerson });
+  const filtered = filterTodayRows(personFiltered, { search: searchQuery });
+  const visibleRows = filterTodayRows(filtered, { status: listFilter });
+  const filteredExportParams = new URLSearchParams({ date, scope: 'filtered', meal: mealTab,
+    diet: dietFilter, rice: riceFilter, rider: filterPerson, search: searchQuery, status: listFilter });
 
   const toDeliver = filtered.filter((d) => ['pending', 'assigned'].includes(d.status));
   const completedRows = filtered.filter((d) => ['delivered', 'not_available', 'skipped'].includes(d.status));
@@ -220,7 +227,7 @@ export default function AdminTodayPage() {
   if (listFilter === 'skipped') displayCompletedRows = completedRows.filter(d => d.status === 'skipped');
   if (listFilter === 'unreturned_boxes') displayCompletedRows = completedRows.filter(d => d.box_return_status === 'not_returned');
 
-  const pendingSkips = filtered.filter((d) => d.skip_req_id && d.skip_status === 'pending').length;
+  const pendingSkips = filtered.filter(hasPendingRequest).length;
 
   const pendingDeliveries = filtered.filter((d) => d.status === 'pending');
   const assignedDeliveries = filtered.filter((d) => d.status === 'assigned');
@@ -235,9 +242,7 @@ export default function AdminTodayPage() {
   const groupedPending = groupDeliveries(pendingDeliveries);
   const groupedAssigned = groupDeliveries(assignedDeliveries);
 
-  const toggleLocationSelect = (loc: string, isAssigned: boolean) => {
-    const group = isAssigned ? groupedAssigned : groupedPending;
-    const ids = group[loc].map(d => d.id);
+  const toggleLocationSelect = (ids: string[]) => {
     setSelected(prev => {
       const next = new Set(prev);
       const allSelected = ids.every(id => next.has(id));
@@ -306,7 +311,7 @@ export default function AdminTodayPage() {
       </div>
 
       <button className="filter-toggle" type="button" aria-expanded={showFilters} aria-controls="today-filters" onClick={() => setShowFilters(v => !v)}>
-        Filters &amp; actions {[listFilter, filterPerson, dietFilter].filter(v => v !== 'all').length > 0 && '· Active'} {showFilters ? '▴' : '▾'}
+        Filters &amp; actions {[listFilter, filterPerson, dietFilter, riceFilter].filter(v => v !== 'all').length > 0 && '· Active'} {showFilters ? '▴' : '▾'}
       </button>
       {bulkMessage && <p role="status" className="bulk-message">{bulkMessage}</p>}
       <div id="today-filters" className={showFilters ? 'expanded' : ''} style={{ display: 'flex', gap: 12, marginBottom: 16, alignItems: 'flex-start', flexWrap: 'wrap' }}>
@@ -314,7 +319,7 @@ export default function AdminTodayPage() {
           <CustomDropdown 
             label="Filter List"
             value={listFilter}
-            onChange={(v) => setListFilter(v as any)}
+            onChange={(v) => { setListFilter(v as any); setSelected(new Set()); }}
             options={[
               { id: 'all', name: `Total (${filtered.length})` },
               { id: 'unassigned', name: `Unassigned (${pendingDeliveries.length})` },
@@ -331,7 +336,7 @@ export default function AdminTodayPage() {
           <CustomDropdown 
             label="Delivery Person"
             value={filterPerson}
-            onChange={setFilterPerson}
+            onChange={(value) => { setFilterPerson(value); setSelected(new Set()); }}
             options={[
               { id: 'all', name: `Total (${dietFiltered.length}) - Assigned (${dietFiltered.filter(d => ['assigned', 'delivered'].includes(d.status)).length})` },
               ...deliveryPersons.map(dp => {
@@ -346,7 +351,7 @@ export default function AdminTodayPage() {
           <CustomDropdown 
             label="Diet"
             value={dietFilter}
-            onChange={setDietFilter}
+            onChange={(value) => { setDietFilter(value); setSelected(new Set()); }}
             options={[
               { id: 'all', name: 'All' },
               { id: 'Veg', name: 'Veg 🟢' },
@@ -354,10 +359,15 @@ export default function AdminTodayPage() {
             ]}
           />
         </div>
+        <div style={{ width: 160, flexShrink: 0, zIndex: 7 }}>
+          <CustomDropdown label="Rice quantity" value={riceFilter} onChange={value => { setRiceFilter(value); setSelected(new Set()); }} options={[
+            { id: 'all', name: 'All' }, { id: '300', name: '300 g' }, { id: '500', name: '500 g' }, { id: '0', name: 'No rice' }, { id: 'unset', name: 'Not set' }
+          ]} />
+        </div>
         
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 19 }}>
           <a
-            href={`/api/admin/today/export?date=${date}`}
+            href={`/api/admin/today/export?${filteredExportParams}`}
             download
             style={{
               display: 'inline-flex',
@@ -373,7 +383,12 @@ export default function AdminTodayPage() {
               border: '1.5px solid #BFDBFE',
             }}
           >
-            📊 Export Excel
+            📊 Export filtered list
+          </a>
+          <a href={`/api/admin/today/export?date=${date}&scope=day`} download
+            style={{ display: 'inline-flex', alignItems: 'center', padding: '7px 14px', borderRadius: 10,
+              fontSize: 12, fontWeight: 700, textDecoration: 'none', background: '#EFF6FF', color: '#1D4ED8', border: '1.5px solid #BFDBFE' }}>
+            📊 Export full day
           </a>
           <Button size="sm" variant="ghost" onClick={skipAll} loading={skippingAll} style={{ color: '#DC2626', borderColor: '#FECACA', background: '#FEF2F2' }}>
             🚫 Skip All (Holiday)
@@ -420,7 +435,7 @@ export default function AdminTodayPage() {
         <input
           type="text"
           value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
+          onChange={(e) => { setSearchQuery(e.target.value); setSelected(new Set()); }}
           aria-label="Search Today's List by name, phone, area, pincode or rider" placeholder="Search Today's List"
           style={{
             flex: 1,
@@ -541,7 +556,7 @@ export default function AdminTodayPage() {
                     <h3 style={sectionHeader}>{section.title}</h3>
                     {Object.entries(section.data).map(([loc, rows]) => {
                       const displayRows = listFilter === 'pending_skips' 
-                        ? rows.filter(d => d.skip_req_id && d.skip_status === 'pending')
+                        ? rows.filter(hasPendingRequest)
                         : rows;
                       
                       if (displayRows.length === 0) return null;
@@ -558,7 +573,7 @@ export default function AdminTodayPage() {
                               <input 
                                 type="checkbox" 
                                 checked={allSelected} 
-                                onChange={() => toggleLocationSelect(loc, section.isAssigned)}
+                                onChange={() => toggleLocationSelect(displayRows.map(d => d.id))}
                                 style={{ accentColor: 'var(--color-primary)', marginTop: 2 }}
                               />
                               Select All
@@ -572,6 +587,7 @@ export default function AdminTodayPage() {
                               onToggle={() => toggleSelect(d.id)}
                               onApproveSkip={() => d.skip_req_id && approveSkip(d.skip_req_id)}
                               onRejectSkip={() => d.skip_req_id && rejectSkip(d.skip_req_id)}
+                              onReviewPlanSkip={reviewPlanSkip}
                               onAdjust={action => setAdjustment({ delivery: d, action })}
                               onOverrideMeal={(choice) => overrideMealChoice(d.id, choice)}
                               onRefresh={() => {
@@ -599,13 +615,14 @@ export default function AdminTodayPage() {
                   key={d.id}
                   delivery={d}
                   onRestore={() => setAdjustment({ delivery: d, action: 'restore' })}
+                  onReviewPlanSkip={reviewPlanSkip}
                   onUpdateBoxReturn={(status) => updateBoxReturnStatus(d.id, status)}
                 />
               ))}
             </div>
           )}
 
-          {deliveries.length > 0 && filtered.length === 0 && (
+          {deliveries.length > 0 && visibleRows.length === 0 && (
             <div style={{ textAlign: 'center', padding: '60px 0', color: 'var(--color-text-light)' }}>
               <div style={{ fontSize: 40, marginBottom: 12 }}>🔍</div>
               <div style={{ fontSize: 14, fontWeight: 600 }}>No deliveries match the selected filters.</div>
@@ -757,24 +774,43 @@ function BoxAdjustmentModal({ delivery, action, onClose, onSaved, onRefresh }: {
   const [count, setCount] = useState(1);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [plans, setPlans] = useState<{ subscription_id: string; plan_qty: number; plan_number: number; start_date: string; end_date: string; type: string }[]>([]);
+  const [selectedPlan, setSelectedPlan] = useState('');
+  const [loadingPlans, setLoadingPlans] = useState(false);
   const current = delivery.meal_qty;
   const restoring = action === 'restore';
   const skipping = action === 'skip';
+  const plan = plans.find(item => item.subscription_id === selectedPlan);
   const next = restoring ? delivery.plan_qty : skipping ? current - count : current + count;
   const title = restoring ? 'Restore regular quantity' : skipping ? 'Skip for user' : 'Add extra boxes';
   const confirm = restoring ? 'Restore' : `${skipping ? 'Skip' : 'Add'} ${boxes(count)}`;
 
+  useEffect(() => {
+    if (!skipping) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ client_id: delivery.client_id, date: delivery.date, meal_type: delivery.meal_type });
+    setLoadingPlans(true);
+    fetch(`/api/admin/plan-skip-requests?${params}`, { signal: controller.signal, cache: 'no-store' })
+      .then(async res => { const json = await res.json(); if (!res.ok || !json.success) throw new Error(json.error || 'Could not load plans.'); return json.data; })
+      .then(rows => setPlans(rows))
+      .catch(err => { if (!controller.signal.aborted) setError(err.message || 'Could not load plans.'); })
+      .finally(() => { if (!controller.signal.aborted) setLoadingPlans(false); });
+    return () => controller.abort();
+  }, [skipping, delivery.client_id, delivery.date, delivery.meal_type]);
+
   async function save() {
     if (saving) return;
+    if (skipping && (!plan || count > plan.plan_qty)) { setError('Choose the plan and number of boxes to skip.'); return; }
     setSaving(true);
     setError('');
     try {
-      const res = await fetch(restoring ? '/api/admin/restore-delivery' : '/api/admin/skip-admin', {
+      const res = await fetch(skipping ? '/api/admin/plan-skip-requests' : restoring ? '/api/admin/restore-delivery' : '/api/admin/skip-admin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           delivery_id: delivery.id, client_id: delivery.client_id, date: delivery.date,
-          meal_type: delivery.meal_type, expected_qty: current, expected_plan_qty: delivery.plan_qty,
+          meal_type: delivery.meal_type, expected_qty: current, expected_plan_qty: skipping ? plan?.plan_qty : delivery.plan_qty,
+          subscription_id: skipping ? plan?.subscription_id : undefined,
           skip_qty: skipping ? count : undefined,
           add_qty: action === 'add' ? count : undefined,
         }),
@@ -785,7 +821,7 @@ function BoxAdjustmentModal({ delivery, action, onClose, onSaved, onRefresh }: {
         if (res.status === 409) onRefresh(true);
         return;
       }
-      onSaved(current === 0 || next === 0);
+      onSaved(skipping || current === 0 || next === 0);
     } catch {
       setError('Could not confirm the change. Check the list before retrying.');
       onRefresh(true);
@@ -802,10 +838,20 @@ function BoxAdjustmentModal({ delivery, action, onClose, onSaved, onRefresh }: {
     >
       <div style={{ borderRadius: 12, background: '#F7F8F6', padding: 14, fontSize: 14 }}>
         <div>Currently scheduled · <strong>{boxes(current)}</strong></div>
-        {!restoring && (!skipping || current > 1) && (
+        {skipping && <div style={{ marginTop: 10, textAlign: 'left' }}>
+          <label htmlFor="skip-plan">Choose a plan</label>
+          <select id="skip-plan" value={selectedPlan} disabled={loadingPlans || saving} onChange={e => { setSelectedPlan(e.target.value); setCount(1); }} style={{ width: '100%', padding: 8 }}>
+            <option value="">{loadingPlans ? 'Loading plans…' : 'Select a plan'}</option>
+            {plans.map(item => <option key={item.subscription_id} value={item.subscription_id}>
+              Plan {item.plan_number} · {item.start_date} – {item.end_date} · {boxes(item.plan_qty)}
+            </option>)}
+          </select>
+          {!loadingPlans && !plans.length && <div>No available plans. Check existing skip requests.</div>}
+        </div>}
+        {!restoring && (!skipping || (plan && plan.plan_qty > 1)) && (
           <fieldset disabled={saving} style={{ border: 0, margin: '12px 0 0', padding: 0 }}>
             <legend style={{ fontSize: 12, margin: '0 auto 6px' }}>{skipping ? 'Boxes to skip' : 'Extra boxes'}</legend>
-            <QuantityStepper value={count} onChange={setCount} max={skipping ? current : 10}
+            <QuantityStepper value={count} onChange={setCount} max={skipping ? Math.min(current, plan?.plan_qty || 1) : 10}
               ariaLabel={skipping ? 'boxes to skip' : 'extra boxes'} />
           </fieldset>
         )}
@@ -814,7 +860,7 @@ function BoxAdjustmentModal({ delivery, action, onClose, onSaved, onRefresh }: {
         </div>
       </div>
       <p style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 0 }}>
-        {next === 0 ? 'A full skip adds one service day.' : current === 0
+        {skipping ? 'The skipped boxes are added back to the selected plan after its regular end date.' : next === 0 ? 'A full skip adds one service day.' : current === 0
           ? 'This reverses the full skip and its service day extension.'
           : 'This date only. No automatic charge, credit or extension.'}
       </p>
@@ -825,19 +871,21 @@ function BoxAdjustmentModal({ delivery, action, onClose, onSaved, onRefresh }: {
 
 function DeliveryRow({
   delivery: d, selected, onToggle,
-  onApproveSkip, onRejectSkip, onAdjust, onOverrideMeal, onRefresh,
+  onApproveSkip, onRejectSkip, onReviewPlanSkip, onAdjust, onOverrideMeal, onRefresh,
 }: {
   delivery: TodayRow;
   selected: boolean;
   onToggle: () => void;
   onApproveSkip: () => void;
   onRejectSkip: () => void;
+  onReviewPlanSkip: (id: string, status: 'approved' | 'rejected' | 'cancelled') => void;
   onAdjust: (action: BoxAction) => void;
-  onOverrideMeal: (choice: MealChoice) => void;
+  onOverrideMeal: (choice?: MealChoice) => void;
   onRefresh: () => void;
 }) {
   const [isRevoking, setIsRevoking] = React.useState(false);
-  const hasPendingSkip = !!d.skip_req_id && d.skip_status === 'pending';
+  const hasPendingSkip = hasPendingRequest(d);
+  const hasLegacyPending = !!d.skip_req_id && d.skip_status === 'pending';
   const rowDiet = d.effective_diet || d.diet_override || (d.diet_preference === 'Non-Veg' ? 'Non-Veg' : 'Veg');
 
   return (
@@ -861,6 +909,7 @@ function DeliveryRow({
             <div className="mobile-stack" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 14, fontWeight: 800, color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 {d.client_name}
+                {d.rice_quantity != null && <span style={{ fontSize: 11, fontWeight: 700 }}>{d.rice_quantity === 0 ? 'No rice' : `Rice ${d.rice_quantity} g`}</span>}
                 {(d.meal_qty > 1 || d.meal_qty_override != null) && (
                   <span style={{
                     fontSize: 10, fontWeight: 800, padding: '2px 7px', borderRadius: 4,
@@ -928,20 +977,32 @@ function DeliveryRow({
             </div>
           )}
           <div className="mobile-btn-stack" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {hasPendingSkip && (
+            {hasLegacyPending && (
               <>
                 <button onClick={onApproveSkip} style={approveStyle}>✓ Approve Skip</button>
                 <button onClick={onRejectSkip}  style={rejectStyle}>✗ Reject</button>
               </>
             )}
+            {d.plan_skip_requests?.map(request => <div key={request.id} style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', width: '100%' }}>
+              <span style={{ fontSize: 12 }}>Plan {request.plan_number} · {request.plan_type || 'Plan'} · {request.plan_start} – {request.plan_end} · {request.status === 'approved' ? 'skipped' : 'skip'} {boxes(request.skip_qty)}</span>
+              {request.status === 'pending' ? <><button onClick={() => onReviewPlanSkip(request.id, 'approved')} style={approveStyle}>✓ Approve Skip</button>
+              <button onClick={() => onReviewPlanSkip(request.id, 'rejected')} style={rejectStyle}>✗ Reject</button></>
+                : <button onClick={() => onReviewPlanSkip(request.id, 'cancelled')} style={restoreBtnStyle}>Undo Plan Skip</button>}
+            </div>)}
             {!hasPendingSkip && (
               <>
                 <button onClick={() => onAdjust('skip')} style={ghostSmStyle}>Skip for user</button>
-                <button onClick={() => onAdjust('add')} style={ghostSmStyle}>+ Add boxes</button>
-                {d.meal_qty_override != null && (
+                {!d.plan_skip_requests?.length && <button onClick={() => onAdjust('add')} style={ghostSmStyle}>+ Add boxes</button>}
+                {!d.plan_skip_requests?.length && d.meal_qty_override != null && (
                   <button onClick={() => onAdjust('restore')} style={restoreBtnStyle}>Restore {boxes(d.plan_qty)}</button>
                 )}
               </>
+            )}
+            {d.meal_choice_overridden_by_admin && (
+              <button type="button" onClick={() => onOverrideMeal()}
+                style={{ padding: '5px 10px', background: '#FFFBEB', color: '#92400E', border: '1px solid #FDE68A', borderRadius: 8, fontWeight: 700, fontSize: 11, cursor: 'pointer' }}>
+                Release admin override
+              </button>
             )}
             {d.has_alternative && (
               <button
@@ -971,10 +1032,12 @@ function DeliveryRow({
 function CompletedRow({
   delivery: d,
   onRestore,
+  onReviewPlanSkip,
   onUpdateBoxReturn,
 }: {
   delivery: TodayRow;
   onRestore?: () => void;
+  onReviewPlanSkip: (id: string, status: 'cancelled') => void;
   onUpdateBoxReturn?: (status: BoxReturnStatus) => void;
 }) {
   const isNA = d.status === 'not_available';
@@ -1047,9 +1110,14 @@ function CompletedRow({
             </div>
           )}
         </div>
-        {isSkipped && onRestore && (
+        {isSkipped && !d.plan_skip_requests?.some(request => request.status === 'approved') && onRestore && (
           <button onClick={onRestore} style={restoreBtnStyle}>Undo Skip</button>
         )}
+        {isSkipped && d.plan_skip_requests?.filter(request => request.status === 'approved').map(request => (
+          <button key={request.id} onClick={() => onReviewPlanSkip(request.id, 'cancelled')} style={restoreBtnStyle}>
+            Undo Plan {request.plan_number} Skip ({boxes(request.skip_qty)})
+          </button>
+        ))}
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useId } from 'react';
 
 interface Option {
   id: string;
@@ -15,6 +15,7 @@ interface CustomDropdownProps {
 }
 
 export default function CustomDropdown({ options, value, onChange, label }: CustomDropdownProps) {
+  const buttonId = useId();
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -38,7 +39,7 @@ export default function CustomDropdown({ options, value, onChange, label }: Cust
   return (
     <div ref={containerRef} style={{ position: 'relative', width: '100%' }}>
       {label && (
-        <label
+        <label htmlFor={buttonId}
           style={{
             display: 'block',
             fontSize: 11,
@@ -53,6 +54,10 @@ export default function CustomDropdown({ options, value, onChange, label }: Cust
         </label>
       )}
       <button
+        id={buttonId}
+        aria-expanded={isOpen}
+        aria-controls={isOpen ? `${buttonId}-options` : undefined}
+        onKeyDown={event => { if (event.key === 'Escape') setIsOpen(false); }}
         type="button"
         onClick={() => setIsOpen(!isOpen)}
         style={{
@@ -97,6 +102,7 @@ export default function CustomDropdown({ options, value, onChange, label }: Cust
             }
           `}</style>
           <div
+            id={`${buttonId}-options`}
             className="custom-scrollbar"
             style={{
               position: 'absolute',

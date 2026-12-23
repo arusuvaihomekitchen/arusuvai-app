@@ -16,6 +16,8 @@ export async function PATCH(
     if (!session || session.role !== 'delivery_person') {
       return NextResponse.json<ApiResponse>({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
+    const rider = await pool.query(`SELECT 1 FROM users WHERE id=$1 AND role='delivery_person' AND is_active=true`, [session.id]);
+    if (!rider.rowCount) return NextResponse.json<ApiResponse>({ success: false, error: 'Account is inactive.' }, { status: 401 });
 
     const { id } = await params;
     const { status, delivery_note, box_return_status, returned_qty, expected_qty, expected_override } = (await req.json()) as {
@@ -55,6 +57,15 @@ export async function PATCH(
           || (expected_qty !== undefined && row.meal_qty !== expected_qty)) {
         await db.query('ROLLBACK');
         return NextResponse.json({ success: false, error: 'Delivery changed. Refresh and try again.' }, { status: 409 });
+      }
+      if (status === 'delivered' || status === 'not_available') {
+        const pending = await db.query(`SELECT 1 FROM plan_skip_requests WHERE client_id=$1 AND date=$2 AND meal_type=$3 AND status='pending'
+          UNION ALL SELECT 1 FROM skip_requests WHERE client_id=$1 AND date=$2 AND meal_type=$3 AND status='pending' LIMIT 1`,
+          [row.client_id, row.date, row.meal_type]);
+        if (pending.rowCount) {
+          await db.query('ROLLBACK');
+          return NextResponse.json({ success: false, error: 'The admin must review the pending skip request before this delivery can be completed.' }, { status: 409 });
+        }
       }
       const delivering = status === 'delivered';
       const boxes = boxReturn(box_return_status || 'pending', row.meal_qty, returned_qty);

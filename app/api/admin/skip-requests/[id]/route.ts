@@ -48,6 +48,15 @@ export async function PATCH(
 
       const skip = updated.rows[0];
 
+      if (status === 'approved') {
+        const planRequest = await db.query(`SELECT 1 FROM plan_skip_requests WHERE client_id=$1 AND date=$2 AND meal_type=$3
+          AND status IN ('pending','approved') LIMIT 1`, [skip.client_id, skip.date, skip.meal_type]);
+        if (planRequest.rowCount) {
+          await db.query('ROLLBACK');
+          return NextResponse.json({ success: false, error: 'A plan-specific request already exists. Review it first.' }, { status: 409 });
+        }
+      }
+
       // If approved, update the corresponding delivery to skipped
       if (status === 'approved') {
         await db.query(

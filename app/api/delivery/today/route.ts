@@ -13,6 +13,8 @@ export async function GET(req: NextRequest) {
   try {
     const session = await getSession();
     if (!session) return NextResponse.json<ApiResponse>({ success: false, error: 'Unauthorized' }, { status: 401 });
+    const rider = await pool.query(`SELECT 1 FROM users WHERE id=$1 AND role='delivery_person' AND is_active=true`, [session.id]);
+    if (!rider.rowCount) return NextResponse.json<ApiResponse>({ success: false, error: 'Account is inactive.' }, { status: 401 });
 
     const { searchParams } = new URL(req.url);
     const date = searchParams.get('date') ?? todayIST();
@@ -30,7 +32,9 @@ export async function GET(req: NextRequest) {
                 u.diet_schedule,
                 u.delivery_note as delivery_note_client,
                 sr.status as skip_status,
-                sr.id as skip_req_id
+                sr.id as skip_req_id,
+                (sr.status = 'pending' OR EXISTS (SELECT 1 FROM plan_skip_requests ps
+                  WHERE ps.client_id=dd.client_id AND ps.date=dd.date AND ps.meal_type=dd.meal_type AND ps.status='pending')) AS has_pending_skip
          FROM daily_deliveries dd
          ${quantityJoin('$2')}
          JOIN users u ON u.id = dd.client_id
@@ -64,8 +68,7 @@ export async function GET(req: NextRequest) {
                  AND cur.status NOT IN ('skipped')
              )
            )
-         ORDER BY dd.date DESC, dd.meal_type ASC
-         LIMIT 100`,
+         ORDER BY dd.date DESC, dd.meal_type ASC`,
         [session.id, date]
       ),
     ]);

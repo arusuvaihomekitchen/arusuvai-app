@@ -81,6 +81,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
     subscribe_breakfast: false, subscribe_lunch: true, subscribe_dinner: true,
     breakfast_qty: 1, lunch_qty: 1, dinner_qty: 1,
     diet_preference: 'Veg',
+    rice_quantity: '',
     diet_schedule: defaultMixSchedule() as DietSchedule,
   });
 
@@ -111,6 +112,13 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
   function getMealRemainingDays(sub: any, meal: string) {
+    const summary = data?.meal_summaries?.[meal];
+    if (summary) {
+      if (!summary.end || !summary.start) return null;
+      const from = summary.start > todayStr ? summary.start : todayStr;
+      if (summary.end < from) return 0;
+      return Math.max(0, countServiceDays(new Date(`${from}T12:00:00`), new Date(`${summary.end}T12:00:00`)) - summary.remainingSkips);
+    }
     if (!sub || !sub.end_date) return null;
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -127,6 +135,8 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   }
 
   function getMealStatus(sub: any, meal: string) {
+    const summary = data?.meal_summaries?.[meal];
+    if (summary) return summary.status;
     if (!sub || !sub.end_date || !sub.start_date) return 'none';
     const today = new Date(todayStr);
     today.setHours(0, 0, 0, 0);
@@ -262,6 +272,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
       lunch_qty: Number(s?.lunch_qty ?? 1) || 1,
       dinner_qty: Number(s?.dinner_qty ?? 1) || 1,
       diet_preference: c.diet_preference || 'Veg',
+      rice_quantity: c.rice_quantity == null ? '' : String(c.rice_quantity),
       diet_schedule: (c.diet_schedule && Object.keys(c.diet_schedule).length > 0) ? c.diet_schedule : defaultMixSchedule(),
     });
     setShowEditModal(true);
@@ -348,6 +359,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...restEdit,
+          rice_quantity: editForm.rice_quantity === '' ? null : Number(editForm.rice_quantity),
           name: formatNameWithTitle(title, editForm.name),
           diet_schedule: editForm.diet_preference === 'Mix & Match' ? editForm.diet_schedule : {},
         }),
@@ -504,9 +516,8 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
   const dinnerDays = getMealRemainingDays(dinnerSub, 'Dinner');
   const bfastDays = getMealRemainingDays(bfastSub, 'Breakfast');
 
-  const lunchSkips = parseInt(data.skipCounts?.find((s: any) => s.meal_type === 'Lunch')?.count || '0', 10);
-  const dinnerSkips = parseInt(data.skipCounts?.find((s: any) => s.meal_type === 'Dinner')?.count || '0', 10);
-  const bfastSkips = parseInt(data.skipCounts?.find((s: any) => s.meal_type === 'Breakfast')?.count || '0', 10);
+  const lunchSkips = data.meal_summaries?.Lunch?.extensionDays ?? parseInt(data.skipCounts?.find((s: any) => s.meal_type === 'Lunch')?.count || '0', 10);
+  const dinnerSkips = data.meal_summaries?.Dinner?.extensionDays ?? parseInt(data.skipCounts?.find((s: any) => s.meal_type === 'Dinner')?.count || '0', 10);
 
   const uniqueActiveMap = new Map();
   if (lunchSub && (lunchStatus === 'active' || lunchStatus === 'not_started') && lunchSub.status === 'active') uniqueActiveMap.set(lunchSub.id, lunchSub);
@@ -633,6 +644,10 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
               <span style={{ ...valueStyle, fontStyle: 'italic', color: 'var(--color-accent-dark)' }}>
                 📝 {client.delivery_note ? `"${client.delivery_note}"` : 'None'}
               </span>
+            </div>
+            <div style={infoRowStyle}>
+              <span style={labelStyle}>Rice Quantity</span>
+              <span style={valueStyle}>{client.rice_quantity == null ? 'Not set' : client.rice_quantity === 0 ? 'No rice' : `${client.rice_quantity} g`}</span>
             </div>
             <div style={infoRowStyle}>
               <span style={labelStyle}>Diet Preference</span>
@@ -1026,8 +1041,8 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                 s.subscribe_dinner ? `Dinner${Number(s.dinner_qty || 1) > 1 ? ` ×${s.dinner_qty}` : ''}` : null,
               ].filter(Boolean).join(', ');
               const upcoming = s.status === 'active' && String(s.start_date).slice(0, 10) > todayStr;
-              const isAct = !upcoming && s.status === 'active' && String(s.end_date || '').slice(0, 10) >= todayStr;
-              const isExp = s.status === 'expired' || (s.status === 'active' && String(s.end_date || '').slice(0, 10) < todayStr);
+              const isAct = !upcoming && s.status === 'active' && s.is_current === true;
+              const isExp = s.status === 'expired' || (s.status === 'active' && !upcoming && !isAct);
               const badgeLabel = upcoming ? 'Upcoming' : s.status === 'cancelled' ? 'Cancelled' : isAct ? 'Active' : isExp ? 'Expired' : s.status;
               const badgeBg = upcoming ? '#EFF6FF' : s.status === 'cancelled' ? '#F3F4F6' : isAct ? '#DCFCE7' : '#FEE2E2';
               const badgeColor = upcoming ? '#1D4ED8' : s.status === 'cancelled' ? '#4B5563' : isAct ? '#166534' : '#991B1B';
@@ -1095,15 +1110,17 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                     <div style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--color-text)' }}>
                       {mLabel} · ₹{Number(p.amount || 0).toLocaleString('en-IN')}
                     </div>
+                    <div style={{ fontSize: 12 }}>Paid ₹{Number(p.paid_amount || 0).toLocaleString('en-IN')} · Remaining ₹{Math.max(0, Number(p.amount || 0) - Number(p.paid_amount || 0)).toLocaleString('en-IN')}{Number(p.paid_amount || 0) > Number(p.amount || 0) && ` · Credit ₹${(Number(p.paid_amount) - Number(p.amount || 0)).toLocaleString('en-IN')}`}</div>
+                    {p.paid_amount_unverified && <div role="alert" style={{ fontSize: 12, color: '#92400E' }}>Review this earlier paid amount against the receipt.</div>}
                     <div style={{ fontSize: 11.5, color: 'var(--color-text-muted)', marginTop: 2 }}>
                       {isPaid ? (
                         <>
-                          Paid via {p.payment_method || 'UPI'}
+                          Payment complete{p.payment_method ? ` · ${p.payment_method}` : ''}
                           {p.payment_reference ? ` · Ref: ${p.payment_reference}` : ''}
                           {p.settled_at ? ` · On ${new Date(p.settled_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : ''}
                         </>
                       ) : (
-                        'Awaiting payment confirmation from Admin'
+                        Number(p.paid_amount || 0) > 0 ? 'Partial payment received' : 'Awaiting payment confirmation from Admin'
                       )}
                     </div>
                     {p.payment_notes && (
@@ -1123,7 +1140,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                         color: isPaid ? '#166534' : '#991B1B',
                       }}
                     >
-                      {isPaid ? 'Paid ✓' : 'Unpaid ✕'}
+                      {isPaid ? 'Paid ✓' : Number(p.paid_amount || 0) > 0 ? 'Part paid' : 'Unpaid ✕'}
                     </span>
                     <Button
                       type="button"
@@ -1131,7 +1148,7 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
                       variant={isPaid ? 'ghost' : 'primary'}
                       onClick={() => setSelectedPayment(p)}
                     >
-                      {isPaid ? (p.has_proof ? '📎 View / Edit Proof' : 'Edit Proof') : '📤 Upload Proof & Mark Paid'}
+                      {isPaid ? (p.has_proof ? '📎 View / Edit Proof' : 'Payment Details') : 'Record Payment'}
                     </Button>
                   </div>
                 </div>
@@ -1449,6 +1466,12 @@ export default function ClientDetailPage({ params }: ClientDetailProps) {
           ))}
         </div>
 
+        <div style={{ marginBottom: 16 }}>
+          <label htmlFor="rice-quantity" style={fieldLabel}>Rice Quantity</label>
+          <select id="rice-quantity" value={editForm.rice_quantity} onChange={e => setEditForm(f => ({ ...f, rice_quantity: e.target.value }))} style={inputSm}>
+            <option value="">Not set</option><option value="300">300 g</option><option value="500">500 g</option><option value="0">No rice</option>
+          </select>
+        </div>
         <div style={{ marginBottom: 16 }}>
           <label style={fieldLabel}>Diet Preference</label>
           <DietSchedulePicker
